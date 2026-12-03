@@ -71,6 +71,17 @@ jobs:
       - name: Lint (Go)
         run: golangci-lint run
 
+      - name: Test (Go, llm verbose)
+        # The llm package is this leg's recurring failure point, and a wedged
+        # runtime crash leaves NO test output at all (no timeout panic, no
+        # goroutine dump — the log shows only fatal runtime errors). Running
+        # llm first with -v guarantees the last "=== RUN TestX" line names
+        # the test in charge when the binary dies; the 8m package timeout
+        # fires before the harness kill so its dump is captured too.
+        # (Carried over from the sp4rk windows leg when the llm package
+        # moved to fl1nt.)
+        run: go test -v -timeout 8m ./llm/...
+
       - name: Test (Go)
         run: go test ./...
 
