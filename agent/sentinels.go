@@ -20,10 +20,10 @@ import (
 // blocking tool on pause), and the run checkpoints cooperatively instead of
 // failing.
 //
-// The definition lives here so hosts (and host-side loops such as c0wrk's
-// E2S mode) can errors.Is-check the sentinel without importing the engine;
-// sp4rk's executor re-exports it under the historical agent.ErrPaused
-// spelling.
+// The definition lives here so hosts — including a host-side loop that drives
+// the executor — can errors.Is-check the sentinel without importing the
+// engine; a consumer that still exposes the historical agent.ErrPaused
+// spelling re-exports this value.
 var ErrPaused = errors.New("executor paused at step boundary")
 
 // ErrToolTimeout is the per-tool-call ceiling sentinel: a single tool call

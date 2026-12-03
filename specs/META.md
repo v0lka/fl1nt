@@ -1,6 +1,6 @@
 # Specification System
 
-This document defines the format, rules, and procedures for creating and maintaining project specifications. It is the source of truth for how specs are structured. The rules mirror c0wrk's `specs/META.md` (the extraction program's record, c0wrk ADR-140, requires the same formats across repositories).
+This document defines the format, rules, and procedures for creating and maintaining project specifications. It is the source of truth for how specs are structured. The rules are self-contained: a spec, an ADR or a validation step is judged against this document alone, never against another repository's conventions.
 
 ## Purpose
 
@@ -218,7 +218,7 @@ Optional trailing sections follow `## Alternatives Considered` in this order:
 - Format: `[display text](relative/path.md)`
 - For intra-file section references: `[display text](relative/path.md#section-name)` (lowercase, hyphens)
 - When referencing source code: backtick path from repo root, e.g. `pathutil/iswithin.go`
-- When referencing another repository's spec: link to its canonical location (e.g. c0wrk ADR-140 in the c0wrk repository) — do not copy it here
+- When referencing another repository's spec: name it by its role in this library's story and link to its canonical location — never copy it here, and never make a spec's rule depend on that document's wording
 - **No line numbers** in code references. File paths combined with identifiers provide sufficient specificity; line numbers drift with every change.
 
 ## Update Protocol

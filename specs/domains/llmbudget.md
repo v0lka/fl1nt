@@ -1,7 +1,5 @@
 # Adaptive LLM Request Budgets
 
-> **Provenance**: descended from c0wrk `core/llmbudget` (c0wrk [ADR-071](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/071-adaptive-llm-request-budgets.md), the descend set of c0wrk [ADR-140 §7](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the code and tests moved verbatim, host-specific config keys stay host-side and arrive through parameters.
-
 ## Purpose
 
 Learns a per-model request deadline from the traffic a host is generating anyway, and arms that deadline as an `http.RoundTripper` on the provider's LLM entry client. The library is host-agnostic: it owns the sample table, the estimator, the class envelope and the transport; the host owns config keys, the kill-switch and the wiring.
@@ -67,7 +65,7 @@ host router call
 
 ## Configuration
 
-The library carries no config file: the host feeds its own keys in (`c0wrk`: `timeouts.llmRequestTimeout`, `timeouts.adaptive_budget.enabled`, `llm.models.<name>.request_timeout` / `timeout_class`, the p85 output clamp) through `TransportOptions` and `ResolverInput`. Exported constants (`limits.go`) are the single source of the envelope so hosts validate against the same bounds the transport enforces.
+The library carries no config file: the host feeds its own keys in (`timeouts.llmRequestTimeout`, `timeouts.adaptive_budget.enabled`, `llm.models.<name>.request_timeout` / `timeout_class`, the p85 output clamp) through `TransportOptions` and `ResolverInput`. Exported constants (`limits.go`) are the single source of the envelope so hosts validate against the same bounds the transport enforces.
 
 ## Extension Points
 
@@ -76,7 +74,5 @@ The library carries no config file: the host feeds its own keys in (`c0wrk`: `ti
 
 ## Related Specs
 
-- c0wrk [ADR-071](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/071-adaptive-llm-request-budgets.md) - the decision record (learning model, formula, classes, escalation, kill-switch)
-- c0wrk [ADR-140 §7](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md) - the descend-set rules (host specifics become parameters)
 - [llm-providers.md](llm-providers.md) - the LLM transport surface this budget rides on; per-provider TLS pinning composes beneath it (see [llmtls.md](llmtls.md))
 - [llmtls.md](llmtls.md) - the pin resolver layering contract (`ensure-loaded → budget → pin → dial` is host wiring; the budget goes on top of the pin)

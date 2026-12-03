@@ -1011,7 +1011,7 @@ func TestModelRegistry_EmptyOverrides(t *testing.T) {
 
 // TestModelRegistry_PartialOverrideInheritsProbeWindow is the regression test
 // for the lazy-probe shadowing bug. A protocol-only partial override (the kind
-// c0wrk's local Google-protocol remap injects for Gemma checkpoints served by
+// a host's local Google-protocol remap injects for Gemma checkpoints served by
 // LM Studio) pins the protocol but leaves the scalar fields (context window,
 // output limit, tokenizer) at zero. The lazy local-model probe then discovers
 // the model's REAL context window and stores it in the cache tier via
@@ -1099,7 +1099,7 @@ func TestModelRegistry_PartialOverrideInheritsBuiltinCapabilities(t *testing.T) 
 // optimistic fallback Capabilities (Attachment=true), exactly as a no-override
 // Resolve of the same unknown model would (tier-5 fallback). Previously
 // resolveBuiltinOrCache's fallback returned a zero-value Capabilities, so the
-// override silently disabled image uploads for local models that c0wrk's
+// override silently disabled image uploads for local models that a host's
 // auto-remap targets (e.g. Gemma checkpoints served by LM Studio/vLLM).
 func TestModelRegistry_PartialOverrideCatalogMissKeepsOptimisticCapabilities(t *testing.T) {
 	registry := NewModelRegistry(map[string]ModelMetadata{
@@ -2786,7 +2786,7 @@ func TestModelRegistry_SetRuntimeMetadata_BeatsCache(t *testing.T) {
 }
 
 // TestModelRegistry_SetRuntimeMetadata_PartialUserOverrideInheritsWindow is
-// the motivating regression for the c0wrk self-hosted bug: the user pins ONLY
+// the motivating regression for the self-hosted partial-override bug: the user pins ONLY
 // the output limit in config.yaml (context window left unset = inherit), and
 // the self-hosted server's runtime window must surface through the partial
 // override via enrichPartialOverride — not the built-in catalog spec.

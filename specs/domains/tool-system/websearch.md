@@ -1,7 +1,5 @@
 # Web Search (web_search)
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Role
 
 The `web_search` built-in tool and its provider abstraction: a pluggable `SearchProvider` interface with five shipped implementations (Brave, Tavily, Exa API providers; a self-hosted SearXNG JSON client; a best-effort DuckDuckGo HTML scraper) behind one hardened tool that returns normalized `{title, URL, snippet}` results.
@@ -114,4 +112,3 @@ The package is host-wired: the host constructs `websearch.NewTool(provider, limi
 ## Related Specs
 
 - [Built-in Tools](builtins.md) - tool catalog, `web_search` registration, description rubric, untrusted-output invariant
-- [Security Model](https://github.com/v0lka/sp4rk/blob/main/specs/architecture/security-model.md) - tool policies, confirmations, and the untrusted-content wrapping this tool's output receives

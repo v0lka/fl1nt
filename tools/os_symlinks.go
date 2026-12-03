@@ -19,9 +19,9 @@ import (
 // cross-platform entries is safe and avoids a runtime.GOOS switch.
 //
 // This map is the SINGLE source of truth for the well-known list — both the
-// sp4rk symlink walker (walkSymlinkComponents) and the core registry gate
-// (checkSymlinksAndConfirm) resolve through IsWellKnownOSSymlink /
-// IsOSLevelSymlink, so the list must never be duplicated in core.
+// symlink walker (walkSymlinkComponents) and host-side symlink gates resolve
+// through IsWellKnownOSSymlink / IsOSLevelSymlink, so the list must never be
+// duplicated elsewhere.
 //
 // Sources (researched, not from memory):
 //   - macOS: root directories symlinked into /private
@@ -74,8 +74,8 @@ func IsWellKnownOSSymlink(symlinkPath string) bool {
 // of one of the given root directories (workspace / temp dir) — i.e. the root
 // itself is reached through the symlink. roots may be empty.
 //
-// This is the single chokepoint used by both sp4rk's symlink walker and the
-// core registry gate, keeping the classification consistent and the
+// This is the single chokepoint used by both the symlink walker and host-side
+// symlink gates, keeping the classification consistent and the
 // well-known list unduplicated.
 func IsOSLevelSymlink(symlinkPath string, roots ...string) bool {
 	if IsWellKnownOSSymlink(symlinkPath) {

@@ -26,7 +26,7 @@ import (
 	mcpserver "github.com/mark3labs/mcp-go/server"
 )
 
-// newSSETestServer starts an SSE-only MCP server (so the sp4rk connect path
+// newSSETestServer starts an SSE-only MCP server (so the connect path
 // takes the SSE fallback leg) exposing a single instant "echo" tool, plus —
 // when delay > 0 — a "slow" tool that blocks for delay before answering.
 func newSSETestServer(t *testing.T, delay time.Duration) *httptest.Server {

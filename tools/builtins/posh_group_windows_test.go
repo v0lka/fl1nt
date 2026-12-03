@@ -9,8 +9,8 @@ import (
 )
 
 // TestPoshExecTool_Group pins the Windows-only posh_exec tool to the execute
-// group; the all-builtins iteration test in the root sp4rk package cannot
-// construct it on non-Windows platforms.
+// group; the package-wide all-builtins iteration cannot construct it on
+// non-Windows platforms.
 func TestPoshExecTool_Group(t *testing.T) {
 	tool, err := NewPoshExecTool(nil)
 	if err != nil {

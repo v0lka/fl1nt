@@ -1,7 +1,5 @@
 # Compaction Strategies
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Role
 
 Compress conversation history when the context window approaches capacity, preserving the most relevant information for continued execution. Also covers tool-output pruning and regular history mutation, which run independently of fill-triggered compaction.
@@ -142,6 +140,4 @@ A step may override pruning config via `PruningOverride{KeepLastN, ProtectedTool
 ## Related Specs
 
 - [README.md](README.md) — context management overview
-- [../orchestration/executor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — per-iteration fill check
-- [../orchestration/conductor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md) — compaction strategy selection per run
 - [../tool-system/README.md](../tool-system/README.md) — `ToolResultCache` and cache-reference recovery

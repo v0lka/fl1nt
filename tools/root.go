@@ -1,6 +1,6 @@
 // Containment for the tools layer: the session case-folding flag and the
-// canonical IsWithinRoot check. Migrated verbatim from sp4rk/tools (wave
-// skills/agents/agent); sp4rk re-exports them for its consumers.
+// canonical IsWithinRoot check. Carried over verbatim from the original
+// implementation; consumers use these symbols directly.
 package tools
 
 import (

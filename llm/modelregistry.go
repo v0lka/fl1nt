@@ -2087,7 +2087,7 @@ func makeBuiltInRegistry() map[string]ModelMetadata {
 		// Source: https://lmstudio.ai/models (catalog) + HuggingFace model
 		// cards / config.json for context windows (Aug 2026).
 		// Identifiers are the lowercase org/name form LM Studio serves via its
-		// OpenAI-compatible API (e.g. "openai/gpt-oss-20b"). sp4rk strips a
+		// OpenAI-compatible API (e.g. "openai/gpt-oss-20b"). A consumer strips a
 		// provider prefix like "lmstudio/" before lookup, so the bare org/name
 		// is what's matched here. TokenizerType is "approximate" for all (no
 		// per-model tiktoken); OutputLimit is a conservative context reserve,

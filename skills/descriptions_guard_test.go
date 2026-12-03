@@ -13,7 +13,7 @@ const maxDescriptionLength = 1200
 // TestReadSkillResourceDescriptionFollowsRubric guards read_skill_resource — the
 // one built-in whose description is not declared in tools/builtins. It must
 // carry the same rubric as every other tool so host UIs that render tool
-// descriptions (e.g. c0wrk's always-present picker tooltip) format it
+// descriptions (e.g. an always-present picker tooltip) format it
 // identically instead of falling back to a single unlabelled paragraph.
 func TestReadSkillResourceDescriptionFollowsRubric(t *testing.T) {
 	desc := NewReadSkillResourceTool(nil).Description()

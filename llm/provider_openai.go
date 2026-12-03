@@ -560,7 +560,7 @@ type streamToolCall struct {
 func (p *OpenAIProvider) buildChatParams(req ChatRequest, mapping *toolNameMapping) oai.ChatCompletionNewParams {
 	// Normalize system messages to a single leading system message.
 	//
-	// sp4rk's prompt assembly can emit system messages after a user/assistant/
+	// A host's prompt assembly can emit system messages after a user/assistant/
 	// tool message (e.g. the plan as a trailing system message, or system
 	// messages carried inside injected conversation history). Some
 	// OpenAI-compatible backends — notably vLLM serving Qwen — apply a strict
@@ -710,7 +710,7 @@ func applyQwenReasoning(params *oai.ChatCompletionNewParams, model, effort strin
 		applyQwenReasoningChatTemplateKwargs(params, model, effort)
 		return
 	}
-	// "off" is the value c0wrk stores in its small-LLM config; "Off" is the
+	// "off" is the value a host stores in its small-LLM config; "Off" is the
 	// canonical spelling. Both disable thinking; the guard runs before the
 	// switch so the semantics of the documented sentinel are pinned
 	// independently of the default branch below.
@@ -812,10 +812,10 @@ func applyQwenReasoningChatTemplateKwargs(params *oai.ChatCompletionNewParams, m
 // spellings, not wire values: passing them through verbatim sends an invalid
 // thinking.type and the API answers HTTP 422 "unknown variant `Off`,
 // expected one of `adaptive`, `enabled`, `disabled`" — the failure that
-// broke every c0wrk one-shot service call (title/commit pin the off tier).
+// broke every one-shot service call (title/commit pin the off tier).
 // Everything is therefore normalized here:
 //
-//   - "off"/"none" (case-insensitive; "off" is the value c0wrk stores in
+//   - "off"/"none" (case-insensitive; "off" is the value a host stores in
 //     its small-LLM config, "none" the GLM-style disable spelling):
 //     thinking disabled — {"type": "disabled"} with NO reasoning_effort,
 //     the effort field is never sent alongside a disabled mode switch

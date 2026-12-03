@@ -1,10 +1,8 @@
 # Prompt Building
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Purpose
 
-A fluent API for constructing prompts with first-class support for splitting stable (cacheable) and dynamic content so providers can apply prompt caching. Also provides family-aware sampling defaults. Host `SystemPromptFactory` implementations use these builders to assemble the prompts passed to the [Conductor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md).
+A fluent API for constructing prompts with first-class support for splitting stable (cacheable) and dynamic content so providers can apply prompt caching. Also provides family-aware sampling defaults. Host `SystemPromptFactory` implementations use these builders to assemble the prompts passed to the Conductor.
 
 ## Key Files
 
@@ -95,7 +93,6 @@ There is no runtime configuration file for this package. Behavior is driven enti
 
 ## Extension Points
 
-- **Custom `SystemPromptFactory`**: compose a `SystemPromptBuilder`, place `CacheBreak()` between stable and dynamic sections, and return `Build()`. The [Conductor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md) receives model metadata so the prompt can adapt.
 - **Custom sampling**: supply an `llm.SamplingFunc` returning `llm.SamplingDefaults` to `RouterConfig`, and set `ChatRequest.CallPurpose` so executor work receives the family preset while structured/persisted-output work receives deterministic sampling (see [llm-providers.md](llm-providers.md)).
 - **Cache-aware ContextManager**: a custom `ContextManager` should split its system prompt on `CacheBreakMarker` (via `SplitCacheBreak`) into multiple system messages to benefit from provider caching.
 
@@ -103,4 +100,3 @@ There is no runtime configuration file for this package. Behavior is driven enti
 
 - [llm-providers.md](llm-providers.md) — `SamplingFunc` and family detection
 - [memory/README.md](memory/README.md) — `ContextWindow.BuildPrompt` splits on the marker
-- [orchestration/conductor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md) — `SystemPromptFactory` consumers

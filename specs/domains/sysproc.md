@@ -1,7 +1,5 @@
 # Child-Process Containment
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Role
 
 Cross-platform child-process containment helpers: console-window suppression on Windows, unix process-group placement and whole-tree killing, and a Windows kill-on-close Job Object that cleans up an entire descendant tree. Every helper is callable on every platform — no-op where the mechanism does not exist — so callers apply them unconditionally without build tags.
@@ -39,4 +37,6 @@ Cross-platform child-process containment helpers: console-window suppression on 
 
 ## Related Specs
 
-- [Architecture Layers](https://github.com/v0lka/sp4rk/blob/main/specs/architecture/layers.md) - sysproc is a leaf utility package (stdlib plus `golang.org/x/sys` on Windows); the import rule keeps it free of upward dependencies
+- [MCP gateway](tool-system/mcp-gateway.md) - the stdio server lifecycle whose process trees these helpers contain
+- [Security](security.md) - the containment floor this domain contributes to
+

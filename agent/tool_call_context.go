@@ -21,7 +21,7 @@ type toolCallBinding struct {
 // Always shadow a parent ID. A nested executor with a legacy emitter must
 // not inherit its delegating tool's ID and falsely attribute its own calls.
 func WithToolCallID(ctx context.Context, id, tool string, input json.RawMessage) context.Context {
-	// Exported for the engine's executor (sp4rk/agent), which injects the
+	// Exported for the engine's executor, which injects the
 	// binding around every dispatched tool call.
 	binding := &toolCallBinding{id: id, tool: tool}
 	if id != "" {

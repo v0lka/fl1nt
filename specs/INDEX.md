@@ -1,6 +1,6 @@
 # Specs Index
 
-> fl1nt is the leaf of the v0lka agent stack: the low-level primitives library both engines ([sp4rk](https://github.com/v0lka/sp4rk), and c0wrk's forked engine per c0wrk [ADR-141](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/141-engine-fork-c0wrk-sp4rk.md)) and the desktop host ([c0wrk](https://github.com/v0lka/c0wrk)) stand on. This spec set is the canonical documentation of the primitive domains since the spec split (release window №3 — c0wrk ADR-140 §8): the sp4rk copies of the transferred specs are retained there as historical origin. Cross-repository decisions (the extraction waves, the go.work cycle) stay in c0wrk's `specs/decisions/` (ADR-140, ADR-141) and are linked, never duplicated.
+> fl1nt is a standalone library of low-level primitives for LLM and agent loops, and the security floor those loops stand on. This spec set is the canonical documentation of the primitive domains; copies retained elsewhere are historical origin only. Cross-repository decisions (the extraction program, the descend waves, the spec split, the local `go.work` cycle) belong to the cycle's root checkout and are never duplicated here; the fl1nt-internal decisions live in [decisions/](decisions/) and are listed below.
 
 > **Read before writing any code:** [AGENTS.md](../AGENTS.md) (project shape, dependency floor, commands, conventions) and [SECURITY.md](../SECURITY.md) (threat model and hard constraints).
 
@@ -31,7 +31,7 @@
 | Ignore rules (.gitignore/.aiignore), glob & ripgrep filtering   | [domains/ignore.md](domains/ignore.md) |
 | UTF-8 string helpers (truncation, invisible content)            | [domains/strutil.md](domains/strutil.md) |
 | Append-safe compressed logging (gzip/zstd, xz rejected)         | [domains/appendcodec.md](domains/appendcodec.md) |
-| The extraction program / cross-repo go.work cycle               | c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md) and [ADR-031](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/031-gowork-repo-root.md) (c0wrk repository) |
+| The consumer-agnostic boundary, dependency floor, `go.work` placement | [decisions/001-consumer-agnostic-boundary.md](decisions/001-consumer-agnostic-boundary.md) |
 
 ## Package Layout (import direction flows downward, never the reverse)
 
@@ -47,7 +47,7 @@ prompt, skills, agents, ignore, safeio, appendcodec, security,
 pathutil, strutil, sysproc, agent → leaf packages (siblings only)
 ```
 
-Leaf rule: no package here may depend on an engine concept (router loop, session, host application); that material belongs in sp4rk or the host. Every package stays free of `github.com/v0lka/{sp4rk,flowsh,c0wrk}` imports — the dependency floor is enforced by CI.
+Leaf rule: no package here may depend on an engine concept (router loop, session, host application); that material belongs to a consumer. Every package stays free of imports from an application, engine or host module; third-party dependencies are pinned and reviewed, and the dependency floor is enforced by CI (see [decision 001](decisions/001-consumer-agnostic-boundary.md)).
 
 ## Directory Listing
 
@@ -58,9 +58,9 @@ specs/
 ├── domains/
 │   ├── agent.md                   shared agent-loop types (the floor both engines stand on)
 │   ├── llm-providers.md           provider abstraction, router, model registry, token counting
-│   ├── llmbudget.md               adaptive per-model request budgets (descended from c0wrk)
-│   ├── llmtls.md                  per-provider TLS pinning (descended from c0wrk)
-│   ├── proxy.md                   HTTP proxy infrastructure (descended from c0wrk)
+│   ├── llmbudget.md               adaptive per-model request budgets (see decision 004)
+│   ├── llmtls.md                  per-provider TLS pinning (see decision 003)
+│   ├── proxy.md                   HTTP proxy infrastructure (bypass matcher, CA pool, env export)
 │   ├── oneshot.md                 one-shot structured-output LLM client
 │   ├── prompt-building.md         prompt builder and system-prompt composition
 │   ├── skills.md                  skill system, activation, resource access
@@ -80,11 +80,25 @@ specs/
 │       ├── builtins.md            built-in tool catalog and extension guide
 │       ├── mcp-gateway.md         MCP server lifecycle and dynamic tools
 │       └── websearch.md           web search tool and provider backends
-└── contracts/
-    ├── llm-providers.md           LLM provider interface contract
-    └── tools.md                   tool and ToolJudger interface contract
+├── contracts/
+│   ├── llm-providers.md           LLM provider interface contract
+│   └── tools.md                   tool and ToolJudger interface contract
+└── decisions/
+    ├── 001-consumer-agnostic-boundary.md     consumer-agnostic boundary, dependency floor, go.work placement
+    ├── 002-shell-analysis-digest-contract.md shell-analysis digest: schema tag, criteria, marker, signature
+    ├── 003-per-provider-tls-pinning.md       SPKI pin, proxy-wins, bypass re-arm, resolver table
+    ├── 004-adaptive-llm-request-budgets.md   learned per-model deadlines, classes, escalation, kill-switch
+    └── 005-tool-error-kind-contract.md       invalid_call/execution classes and the AST guard
 ```
 
 ## Decisions
 
-None yet. ADR numbering starts at `001` in this repository; cross-repository decisions (the extraction waves, the descend waves, the spec split, the go.work cycle) are recorded in c0wrk's `specs/decisions/` — see c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md) (fl1nt extraction; §7 descend waves; §8 spec split) — and the sp4rk-originated ADRs remain in the [sp4rk repository](https://github.com/v0lka/sp4rk/tree/main/specs/decisions) as historical canon. Primitive-domain behavior decisions referenced by the transferred specs link there directly.
+| ADR | Title | Decision |
+| --- | ----- | -------- |
+| [001](decisions/001-consumer-agnostic-boundary.md) | Consumer-agnostic boundary | No consumer named in prose, identifiers or test data; the dependency floor is a graph property, not a module deny-list; the cross-repository `go.work` lives outside this repository |
+| [002](decisions/002-shell-analysis-digest-contract.md) | Shell-analysis digest contract | Schema tag `fl1nt-shell-analysis/v1`, the digest shape, the C5/C7/C10 flow criteria, the workspace-scoped verification marker, the effect signature and the bump rule |
+| [003](decisions/003-per-provider-tls-pinning.md) | Per-provider TLS pinning | The SPKI pin as the only switch, proxy-wins with bypass re-arming, the non-https refusal, the resolver table and the direct-dial clone |
+| [004](decisions/004-adaptive-llm-request-budgets.md) | Adaptive LLM request budgets | Learned per-model deadlines (D1–D11), class envelopes, ×2 escalation, the `AdaptiveEnabled` kill-switch and the budget `RoundTripper` |
+| [005](decisions/005-tool-error-kind-contract.md) | Tool-error-kind contract | The `invalid_call` / `execution` / unspecified classes, the remedy rule that assigns them, and the executable AST guard |
+
+Cross-repository decisions (the extraction program, the descend waves, the spec split, the cross-repository `go.work` cycle) are recorded in the consuming repositories' `specs/decisions/` and are never duplicated here. Numbering starts at `001` and covers fl1nt-internal decisions only.

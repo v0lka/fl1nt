@@ -7,19 +7,19 @@ import (
 )
 
 // BudgetInput carries the per-request facts the budget formula consumes
-// (ADR-071 D7).
+// (ADR-004 D7).
 type BudgetInput struct {
 	// BodyBytes is the marshaled request body size; est_in derives from it
-	// (ADR-071 D7), erring toward a larger input estimate.
+	// (ADR-004 D7), erring toward a larger input estimate.
 	BodyBytes int
 	// OutputLimit is the EXPLICIT per-model output-token ceiling; zero
 	// or negative applies no upper clamp — the wiring deliberately does not
-	// resolve built-in metadata (c0wrk ADR-071 D7).
+	// resolve built-in metadata (ADR-004 D7).
 	OutputLimit int
 }
 
 // rates are the fitted per-token speeds, in seconds per token, priced at the
-// p85 tail (ADR-071 D6).
+// p85 tail (ADR-004 D6).
 type rates struct{ in, out float64 }
 
 // MinFitSamples is the smallest sample count the two-parameter fit attempts.
@@ -27,11 +27,11 @@ type rates struct{ in, out float64 }
 // is degenerate by construction and the degradation ladder takes over.
 const MinFitSamples = 3
 
-// ResolveDeadline resolves one LLM request's deadline in the ADR-071 D5
+// ResolveDeadline resolves one LLM request's deadline in the ADR-004 D5
 // priority order: per-model fixed override, global fixed override, adaptive
 // (warmup until WarmupMinSamples, then trained estimate + latched escalation),
 // else the legacy fixed regime with the kill-switch off. Warmup never
-// escalates (D4). Full ordering: c0wrk ADR-071.
+// escalates (D4). Full ordering: ADR-004.
 func (t *BudgetTable) ResolveDeadline(in ResolverInput) time.Duration {
 	if !in.AdaptiveEnabled {
 		if in.GlobalRequestTimeout > 0 {
@@ -75,10 +75,10 @@ type ResolverInput struct {
 	OutputLimit            int
 	PerModelRequestTimeout time.Duration // >0: fixed, never escalated (D5)
 	GlobalRequestTimeout   time.Duration // >0: fixed, never escalated (D5)
-	AdaptiveEnabled        bool          // the caller's kill-switch (c0wrk ADR-071 D11)
+	AdaptiveEnabled        bool          // the caller's kill-switch (ADR-004 D11)
 }
 
-// estimate computes the trained adaptive budget (ADR-071 D6/D7), unescalated
+// estimate computes the trained adaptive budget (ADR-004 D6/D7), unescalated
 // but clamped to the class envelope, down the degradation ladder: the p85-
 // priced two-parameter fit, then a size-normalized duration percentile when
 // the fit is degenerate, then the class floor when no sample carries token
@@ -102,7 +102,7 @@ func (t *BudgetTable) estimate(key string, class Class, in BudgetInput) time.Dur
 }
 
 // fitRates fits duration ≈ in·r_in + out·r_out by OLS, then prices both rates
-// at the p85 of the per-sample duration/fitted ratios (ADR-071 D6). Zero-token
+// at the p85 of the per-sample duration/fitted ratios (ADR-004 D6). Zero-token
 // samples are excluded (no size information, biased intercepts). ok is false
 // on the degenerate paths; the caller degrades down the ladder.
 func fitRates(samples []Sample) (rates, bool) {
@@ -160,7 +160,7 @@ func isSaneRate(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
 }
 
-// normalizedPercentile is ladder rung two (ADR-071 D6): the p85 per-token
+// normalizedPercentile is ladder rung two (ADR-004 D6): the p85 per-token
 // duration, renormalized against the current request's estimated size. ok is
 // false when no sample carries token information (ladder ends at the class
 // constants).
@@ -179,7 +179,7 @@ func normalizedPercentile(samples []Sample, estTokens int) (time.Duration, bool)
 	return secondsToDuration(r * float64(estTokens)), true
 }
 
-// estInputTokens is est_in of ADR-071 D7: ceil(bodyBytes / BytesPerTokenEstimate).
+// estInputTokens is est_in of ADR-004 D7: ceil(bodyBytes / BytesPerTokenEstimate).
 func estInputTokens(bodyBytes int) int {
 	if bodyBytes <= 0 {
 		return 0
@@ -187,7 +187,7 @@ func estInputTokens(bodyBytes int) int {
 	return (bodyBytes + BytesPerTokenEstimate - 1) / BytesPerTokenEstimate
 }
 
-// outputReserve is out_reserve of ADR-071 D7: the observed p85 output clamped
+// outputReserve is out_reserve of ADR-004 D7: the observed p85 output clamped
 // to [MinOutputReserve, OutputLimit]; zero-output samples only pull it down
 // past the 15% mark (small-output workload evidence).
 func outputReserve(samples []Sample, outputLimit int) int {
@@ -214,7 +214,7 @@ func clampInt(v, lo, hi int) int {
 	return v
 }
 
-// clampBudget clamps d to the class envelope (ADR-071 D7/D8).
+// clampBudget clamps d to the class envelope (ADR-004 D7/D8).
 func clampBudget(d time.Duration, class Class) time.Duration {
 	if d < class.Floor() {
 		return class.Floor()

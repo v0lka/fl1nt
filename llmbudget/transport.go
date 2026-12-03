@@ -27,7 +27,7 @@ const (
 )
 
 // ModelOverrides carries the per-model operator opinions fed to the resolver
-// (ADR-071 D5/D7); zero values mean "no opinion", and only a wire-extracted
+// (ADR-004 D5/D7); zero values mean "no opinion", and only a wire-extracted
 // model name can match config. No warmup override by design (D4) — a fixed
 // request_timeout already gives a longer first-call deadline.
 type ModelOverrides struct {
@@ -56,10 +56,10 @@ type TransportOptions struct {
 
 	// GlobalRequestTimeout is the caller's global fixed request timeout:
 	// positive means a fixed deadline that bypasses the adaptive budget
-	// (c0wrk ADR-071 D5).
+	// (ADR-004 D5).
 	GlobalRequestTimeout time.Duration
 
-	// AdaptiveEnabled is the caller's kill-switch (c0wrk ADR-071 D11; the
+	// AdaptiveEnabled is the caller's kill-switch (ADR-004 D11; the
 	// host wires it from its own config); the transport also refuses to arm
 	// when false — a stale wire cannot arm.
 	AdaptiveEnabled bool
@@ -68,7 +68,7 @@ type TransportOptions struct {
 	Logger *slog.Logger
 }
 
-// Transport is the adaptive-budget http.RoundTripper (c0wrk ADR-071 D9)
+// Transport is the adaptive-budget http.RoundTripper (ADR-004 D9)
 // installed via the llm.ProviderEntry.HTTPClient seam: it arms every main-agent request
 // that carries no deadline of its own with the resolver's budget — the
 // stalled-upstream invariant (load-bearing properties: always-arm, never-
@@ -143,7 +143,7 @@ func (tr *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	tr.logBudgetChange(key, budget)
 
 	// The caller-installed AttemptRecorder receives the winning attempt's
-	// duration (ADR-071 D1); nil when none was installed.
+	// duration (ADR-004 D1); nil when none was installed.
 	rec := attemptRecorderFrom(req.Context())
 
 	parent := req.Context()
@@ -164,7 +164,7 @@ func (tr *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			tr.escalate(key, budget)
 			// Chains context.DeadlineExceeded (%w), so the caller's
 			// transient-network classification still retries under a fresh
-			// budget (c0wrk ADR-071 D9).
+			// budget (ADR-004 D9).
 			return nil, fmt.Errorf("adaptive request budget exhausted: %s armed for %q (%s): %w", budget, key, ownBudgetExpiryMarker, err)
 		}
 		return nil, err
@@ -296,7 +296,7 @@ const ownBudgetExpiryMarker = "own budget expiry, not a provider abort; the next
 
 // IsOwnBudgetExpiry reports whether the error chain carries this transport's
 // own-budget-expiry wrapper: the adaptive request budget's OWN deadline
-// expiry (ADR-071 D9), not a provider abort. Transient-provider
+// expiry (ADR-004 D9), not a provider abort. Transient-provider
 // classification seams must exclude this signature explicitly (ADR-128 — a
 // budget death escalates in-flight instead of qualifying as a provider-side
 // timeout), because the chained context.DeadlineExceeded would otherwise
@@ -338,7 +338,7 @@ func (tr *Transport) overridesFor(model string, ok bool) ModelOverrides {
 }
 
 // logBudgetChange emits a Debug line when the key's armed budget first appears
-// or moves — the diagnostic trail of the budget converging (ADR-071 D6).
+// or moves — the diagnostic trail of the budget converging (ADR-004 D6).
 func (tr *Transport) logBudgetChange(key string, budget time.Duration) {
 	if tr.opts.Logger == nil {
 		return

@@ -1,7 +1,5 @@
 # Agent Loop Types (the shared floor)
 
-> **Provenance**: extracted from sp4rk `agent` (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); since the engine fork (c0wrk [ADR-141](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/141-engine-fork-c0wrk-sp4rk.md)) this package is the type floor BOTH engines stand on — sp4rk's executor and c0wrk's forked `core/executor` consume the same types, so the fork did not fork the type system. The sp4rk executor spec ([orchestration/executor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md)) remains the engine canon for the loop *behavior*.
-
 ## Purpose
 
 The shared vocabulary of an agent loop: one ReAct `Step` and its result budget, the caller/executor/context interfaces an engine implements, lifecycle `Events`, HITL hooks with their sentinels, the watchdog exemption sets, the tool-result cache, the trajectory store, and the `finish` tool. Nothing here runs a loop — the executor (engine material, one copy per consumer repository) drives these types.
@@ -48,7 +46,7 @@ engine executor loop
 
 ## Invariants
 
-- The package defines types, sentinels, defaults and the finish tool ONLY — no loop, no registry, no provider. It is the floor both engines (sp4rk's, c0wrk's `core/executor`) consume; engine changes that want to touch shared types come here first.
+- The package defines types, sentinels, defaults and the finish tool ONLY — no loop, no registry, no provider. It is the floor both engines consume; engine changes that want to touch shared types come here first.
 - `alwaysExemptWaitTools` (`agent/watchdog.go`) exempts the three wait tools from any per-tool-call ceiling UNCONDITIONALLY — independent of the executor's configurable exemption set; a replacement set can add a host's long-running tools but can never hand the waits to the ceiling.
 - `ErrPaused`/`ErrToolTimeout` are stable sentinels the engines and hosts match with `errors.Is`.
 - `FinishTool` declares `GroupSystem` (bypasses policy by the reserved-group rule) and `IsUntrusted() == false`.
@@ -67,6 +65,3 @@ None — the package is pure vocabulary plus defaults (`DefaultToolCallTimeout`,
 
 - [memory/README.md](memory/README.md) - the `Step`/`CompactionStrategy`/`ContextManager` home package (`agent` re-exports these aliases)
 - [tool-system/README.md](tool-system/README.md) - the `Tool`/registry vocabulary the executor drives
-- sp4rk [orchestration/executor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) - the engine executor (sp4rk canon; c0wrk's fork documents its copy in its own specs)
-- sp4rk [contracts/agent-execution.md](https://github.com/v0lka/sp4rk/blob/main/specs/contracts/agent-execution.md) - what an embedding application provides (events, confirmations, HITL)
-- c0wrk [ADR-141](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/141-engine-fork-c0wrk-sp4rk.md) - the deliberate engine fork standing on this floor

@@ -134,7 +134,7 @@ type CompactionResult = memory.CompactionResult
 type VulnerableOutput = memory.VulnerableOutput
 
 // ContextManager is the interface Executor needs for context window management.
-// NOTE: This is the sp4rk-level interface WITHOUT SetTask (the host application adds that).
+// NOTE: This is the engine-facing interface WITHOUT SetTask (the host application adds that).
 type ContextManager interface {
 	BuildPrompt() []llm.Message
 	AddStep(step Step)
@@ -161,7 +161,7 @@ type ContextManager interface {
 // without an explicit consume-on-success the nudge would be silently dropped
 // on the failed first attempt. A ContextManager that does not implement this
 // interface simply keeps re-appending a pending nudge until the host clears it
-// (graceful degradation). sp4rk's memory.ContextWindow implements it.
+// (graceful degradation). memory.ContextWindow implements it.
 type InterjectionConsumer interface {
 	ConsumePendingUserInterjection()
 }
@@ -173,7 +173,7 @@ type InterjectionConsumer interface {
 // SetToolOverhead; the window then subtracts that reserve from EffectiveMax so
 // compaction/fill thresholds reflect the true wire usage (which includes tool
 // schemas) instead of under-estimating it. Implementations that do not declare
-// this interface skip the reserve (graceful degradation). sp4rk's
+// this interface skip the reserve (graceful degradation).
 // memory.ContextWindow implements it.
 type ToolOverheadAware interface {
 	SetToolOverhead(tokens int)
@@ -184,7 +184,7 @@ type ToolOverheadAware interface {
 // the real API-reported input tokens approach the server's KV-cache limit,
 // independent of the budget-based fill percentage (a soft estimate that
 // excludes tool schemas and framing). Implementations that do not declare this
-// interface skip the signal (graceful degradation). sp4rk's memory.ContextWindow
+// interface skip the signal (graceful degradation). memory.ContextWindow
 // implements it.
 type ContextWindowSizeProvider interface {
 	ContextWindowSize() int

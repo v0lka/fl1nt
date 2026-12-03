@@ -57,7 +57,8 @@ type catalogScopeKey struct{}
 // scoped by it recommend only candidates the current run can actually call: a
 // name that is registered globally but excluded from this catalog is never
 // recommended, so error recovery never points outside the task-scoped grant
-// (see c0wrk SECURITY.md ASI07). The scope is diagnostic-only: it never gates
+// (the task-scoped grant is the containment boundary). The scope is
+// diagnostic-only: it never gates
 // dispatch, validation, policy, or confirmation. An empty names slice is a
 // valid empty catalog — nothing is recommended.
 func WithCatalogScope(ctx context.Context, names []string) context.Context {

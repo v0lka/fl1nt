@@ -56,7 +56,7 @@ type RouterConfig struct {
 
 // ReasoningWire selects the JSON spelling a provider expects for Qwen-family
 // reasoning controls (enable_thinking / reasoning_effort). It is an explicit,
-// operator-chosen per-provider switch — sp4rk deliberately does NOT guess it
+// operator-chosen per-provider switch — the router deliberately does NOT guess it
 // from the base URL, because a loopback heuristic mislabels every non-llama.cpp
 // local server (LM Studio, vLLM, Ollama, KoboldCpp) and silently changes the
 // request body of providers that were working.
@@ -66,7 +66,7 @@ type RouterConfig struct {
 // DashScope read.
 //
 // llama.cpp — and forks of it, e.g. the PrismML-Eng/llama.cpp build that serves
-// c0wrk's embedded Bonsai 2 27B model — parses the same payload differently, in
+// a host's embedded Bonsai 2 27B model — parses the same payload differently, in
 // oaicompat_chat_params_parse (tools/server/server-common.cpp):
 //
 //   - A TOP-LEVEL "enable_thinking" is never read. The flag is picked up only
@@ -94,7 +94,7 @@ type ReasoningWire string
 const (
 	// ReasoningWireVendorDefault emits Qwen reasoning controls as top-level
 	// request fields (enable_thinking, reasoning_effort) — the historical
-	// sp4rk behavior, and the correct spelling for every OpenAI-compatible
+	// default behavior, and the correct spelling for every OpenAI-compatible
 	// server that reads them there. Zero value; used by every provider that
 	// does not opt in.
 	ReasoningWireVendorDefault ReasoningWire = ""

@@ -15,8 +15,8 @@ const maxHTTPRedirects = 10
 
 // originPinnedClient returns a shallow copy of client whose redirect policy is
 // pinned to the origin of initialURL (see originPinnedRedirects). The caller's
-// client is NEVER mutated: the host may share one *http.Client (c0wrk's proxy
-// client fans out to every MCP server entry) and each server entry must pin
+// client is NEVER mutated: the host may share one *http.Client across every
+// MCP server entry, and each entry must pin
 // redirects to its own endpoint's origin, so the copy is exclusive to this
 // connection.
 func originPinnedClient(client *http.Client, initialURL string) *http.Client {

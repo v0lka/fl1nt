@@ -189,8 +189,8 @@ func resolveKeepFinal(rawAbs string) string {
 // workspace root (so OS-level symlinks such as macOS /tmp → /private/tmp do
 // not cause false negatives on containment).
 //
-// External packages that wrap a built-in tool (e.g. c0wrk's
-// document-converting read_file wrapper) should call this instead of
+// External packages that wrap a built-in tool (e.g. a document-converting
+// read_file wrapper) should call this instead of
 // re-implementing the resolution, so path handling and containment checks stay
 // consistent with the inner tools. See resolvePath for the full contract.
 func ResolvePath(ctx context.Context, path string) string {
@@ -336,7 +336,8 @@ func pathContainsGitComponent(path string) bool {
 // guarded: it is host-managed per-session scratch space, so creating a
 // throwaway repository there is legitimate. Hosts that want OS-level temp
 // trees guarded route them through the allowed-roots channel instead
-// (c0wrk's implicit temp roots do exactly that), and those roots ARE
+// (a host that treats its OS temp directory as an allowed root does exactly
+// that), and those roots ARE
 // guarded here. The exemption is a documented accepted-risk decision, not
 // an oversight.
 //

@@ -56,7 +56,7 @@ func TestCandidateTexts_SkipsBlankFields(t *testing.T) {
 	}
 }
 
-// --- Text (regressions from c0wrk extractCommitMessage / optimize heuristic) ---
+// --- Text (regressions carried over from the original implementation) ---
 
 func TestText_FromContent(t *testing.T) {
 	if got := Text(respWith("feat(api): add rate limiting", "", "")); got != "feat(api): add rate limiting" {
@@ -198,7 +198,7 @@ func TestStripLineDecoration(t *testing.T) {
 	}
 }
 
-// --- KeyLineParser / ParseKeyLines (regressions from sp4rk judge tests) ---
+// --- KeyLineParser / ParseKeyLines (regressions carried over from the original implementation) ---
 
 func TestParseKeyLines_Canonical(t *testing.T) {
 	got := ParseKeyLines("VERDICT: ALLOW\nREASON: Safe file read operation", "verdict", "reason")
@@ -310,7 +310,7 @@ func TestKeyLineParser_Matches(t *testing.T) {
 	}
 }
 
-// --- SplitInline (regressions from sp4rk judge inline tests) ---
+// --- SplitInline (regressions carried over from the original implementation) ---
 
 func TestSplitInline(t *testing.T) {
 	for _, tc := range []struct {
@@ -340,7 +340,7 @@ func TestSplitInline_NoKeys(t *testing.T) {
 	}
 }
 
-// --- BetweenMarkers / Marked (regressions from c0wrk optimize tests) ---
+// --- BetweenMarkers / Marked (regressions carried over from the original implementation) ---
 
 const (
 	markerStart = "### OPTIMIZED_PROMPT_START"

@@ -1,10 +1,8 @@
 # One-Shot Service Client
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Purpose
 
-The `github.com/v0lka/fl1nt/oneshot` package is the single shared client for one-shot, structured-output LLM calls: send a request, parse the response into a typed value, and when the response is unparseable re-ask the model with a corrective nudge instead of failing silently. Every engine component that makes a non-executor LLM call — request classification ([orchestration/router.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md)), plan generation ([orchestration/planner.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/planner.md)), failure analysis ([orchestration/reflector.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/reflector.md)), and the LLM judges ([../architecture/security-model.md](https://github.com/v0lka/sp4rk/blob/main/specs/architecture/security-model.md)) — issues its calls through this package, so the parse-repair policy, failure handling, and observability of structured calls are defined and tested in exactly one place.
+The `github.com/v0lka/fl1nt/oneshot` package is the single shared client for one-shot, structured-output LLM calls: send a request, parse the response into a typed value, and when the response is unparseable re-ask the model with a corrective nudge instead of failing silently. Every engine component that makes a non-executor LLM call — request classification, plan generation, failure analysis, and the LLM judges — issues its calls through this package, so the parse-repair policy, failure handling, and observability of structured calls are defined and tested in exactly one place.
 
 ## Key Files
 
@@ -61,7 +59,7 @@ Exactly two nudges are issued (`maxParseRetries = 2`); the third consecutive par
 
 > `[System] Your previous response could not be parsed.` + the retry hint + `Respond again with only the corrected answer, strictly following the required output format.`
 
-The echo goes in as an assistant-role message — the model's own words, not prose quoted inside user/system text — so the retry shows the model what it produced without letting that (possibly untrusted-argument-echoing) text masquerade as instructions. The user nudge restates the required format via `RetryHint`, or, when `RetryHintFn` is set, via a hint rendered from the parse error that triggered it (callers whose corrective feedback depends on WHAT failed — e.g. the planner distinguishing "invalid JSON" from "valid JSON but zero steps"). The appended messages keep roles alternating (`[system, user, assistant, user, …]`); some providers (Gemini) reject consecutive same-role messages. This repeats the executor's nudge convention (see [orchestration/executor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md)): an operator-side `[System]` directive delivered through the user channel.
+The echo goes in as an assistant-role message — the model's own words, not prose quoted inside user/system text — so the retry shows the model what it produced without letting that (possibly untrusted-argument-echoing) text masquerade as instructions. The user nudge restates the required format via `RetryHint`, or, when `RetryHintFn` is set, via a hint rendered from the parse error that triggered it (callers whose corrective feedback depends on WHAT failed — e.g. the planner distinguishing "invalid JSON" from "valid JSON but zero steps"). The appended messages keep roles alternating (`[system, user, assistant, user, …]`); some providers (Gemini) reject consecutive same-role messages. This repeats the executor's nudge convention: an operator-side `[System]` directive delivered through the user channel.
 
 Failure semantics:
 
@@ -77,7 +75,7 @@ Failure semantics:
 
 ### The unified service-call profile
 
-Every built-in call site composes `Do` with the same metadata profile (see [ADR-008](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/008-unified-oneshot-service-client.md) for why):
+Every built-in call site composes `Do` with the same metadata profile:
 
 - **Caller** — the session's `llm.Router` (or an `agent.LLMCaller` wrapping it): service calls ride the active model; no site pins its own model.
 - **Timeout** — the caller's ctx (one host-side service timeout); no site creates a private deadline.
@@ -141,9 +139,3 @@ The metadata profile (routing purpose, catalog temperature, tier-Off reasoning, 
 ## Related Specs
 
 - [../contracts/llm-providers.md](../contracts/llm-providers.md) - the LLM boundary `Do` consumes: `ChatRequest`/`ChatResponse`, `CallPurpose`, deterministic temperatures, `ReasoningForCall`/`ReasoningTier`, `TrackingCaller`
-- [orchestration/router.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md) - routing classification call site
-- [orchestration/planner.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/planner.md) - plan-generation call site
-- [orchestration/reflector.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/reflector.md) - reflection call site
-- [orchestration/executor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) - the executor nudge convention `Do` repeats
-- [../architecture/security-model.md](https://github.com/v0lka/sp4rk/blob/main/specs/architecture/security-model.md) - the judge call sites and the no-diagnostics logging posture
-- [../decisions/008-unified-oneshot-service-client.md](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/008-unified-oneshot-service-client.md) - why the client exists and the decisions behind the unified profile

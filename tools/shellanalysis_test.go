@@ -476,7 +476,7 @@ func TestShellIsSystemOrRawDevicePath(t *testing.T) {
 // catalogs cd with an FSMeta effect on the working directory, and the cd
 // statement raises the command count to 3.
 const goldenShellExfilDigest = `{
-  "schemaVersion": "sp4rk-shell-analysis/v4",
+  "schemaVersion": "fl1nt-shell-analysis/v1",
   "lang": "bash",
   "top": false,
   "conservative": false,
@@ -561,7 +561,7 @@ const goldenShellExfilDigest = `{
 // without a CommandCalls entry — the verification marker's
 // every-statement-accounted invariant then switches the marker off for
 // exactly the everyday `cd <workspace> && go build …` shape. Regression for
-// the c0wrk silent-corpus replay drift (events 961702/961712) the v0.17.2
+// the silent-corpus replay drift (events 961702/961712) the v0.17.2
 // grounding introduced.
 func TestShellAnalysisSource_SkipsRedundantLeadingCd(t *testing.T) {
 	ctx := shellCorpusCtx(t)
@@ -614,7 +614,7 @@ func TestShellAnalysisSource_SkipsRedundantLeadingCd(t *testing.T) {
 // TestAnalyzeShellCommandForJudge_LeadingWorkspaceCdKeepsVerificationMarker
 // pins the marker-level effect of the grounding elision end to end: the
 // everyday verification loop spelled with a leading `cd <workspace>` (the
-// shape the c0wrk corpus replay caught at events 961702/961712) must keep the
+// shape a silent-corpus replay caught at events 961702/961712) must keep the
 // workspace-scoped verification marker, both with and without the leading cd.
 func TestAnalyzeShellCommandForJudge_LeadingWorkspaceCdKeepsVerificationMarker(t *testing.T) {
 	ctx := shellCorpusCtx(t)

@@ -16,9 +16,8 @@ vendor/
 # =============================================================================
 # Cross-repo development workspace (never committed)
 # =============================================================================
-# The local go.work that wires this module into the c0wrk-root workspace
-# during a cross-repo development cycle lives in the c0wrk checkout, not
-# here; a go.work should never exist in this repository. These entries are
-# the safety net (see c0wrk ADR-031, extended by ADR-140).
+# A local go.work that wires this module into a multi-repo development
+# workspace lives in the consuming checkout, not here; a go.work should never
+# exist in this repository. These entries are the safety net.
 go.work
 go.work.sum

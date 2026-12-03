@@ -37,8 +37,8 @@ var ErrProcessNotStarted = errors.New("sysproc: AssignKillOnCloseJob requires a 
 //   - cmd.Process must be non-nil; call AssignKillOnCloseJob as the very first
 //     action after a successful [exec.Cmd.Start].
 //   - Windows 8 or later, so that nested jobs are supported. Nested jobs allow
-//     the assignment to succeed even when the host process (e.g. the
-//     c0wrk-desktop app) is itself already a member of a job.
+//     the assignment to succeed even when the host process (e.g. a
+//     desktop app) is itself already a member of a job.
 //
 // On success cleanup is idempotent: it closes the job handle on the first call
 // and is a safe no-op on subsequent calls (it never double-closes). Closing the

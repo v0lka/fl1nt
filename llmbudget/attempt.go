@@ -9,12 +9,12 @@ import (
 )
 
 // AttemptRecorder carries the wall-clock duration of the SINGLE provider HTTP
-// attempt back to the installer (ADR-071 D1): the caller-level timer measures
+// attempt back to the installer (ADR-004 D1): the caller-level timer measures
 // the whole router call — failed attempt, backoff, success — which would
 // inflate the fitted rates, so the budget Transport, the only seam seeing one
 // attempt at a time, records the winning attempt here; the LAST cleanly-
 // completed attempt wins (each retry overwrites its predecessor).
-// Why: the learning-model design of c0wrk ADR-071.
+// Why: the learning-model design recorded in ADR-004.
 type AttemptRecorder struct {
 	mu  sync.Mutex
 	d   time.Duration

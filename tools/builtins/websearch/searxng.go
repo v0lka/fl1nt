@@ -16,8 +16,8 @@ import (
 // --- SearXNG Search Provider ---
 
 // DefaultSearxngBaseURL is the default address of a self-hosted SearXNG
-// instance (the upstream docker-compose default). The c0wrk config carries
-// the same default for search.base_url.
+// instance (the upstream docker-compose default). Host configuration that
+// defaults search.base_url carries the same value.
 const DefaultSearxngBaseURL = "http://127.0.0.1:8888"
 
 // SearXNGProvider implements SearchProvider against a self-hosted SearXNG

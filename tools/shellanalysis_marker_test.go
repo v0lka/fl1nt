@@ -234,8 +234,8 @@ func TestShellWorkspaceScopedVerification_DigestField(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal digest: %v", err)
 	}
-	if !strings.Contains(string(raw), `"schemaVersion":"sp4rk-shell-analysis/v4"`) {
-		t.Errorf("digest schema version not v4: %s", string(raw))
+	if !strings.Contains(string(raw), `"schemaVersion":"fl1nt-shell-analysis/v1"`) {
+		t.Errorf("digest schema version not v1: %s", string(raw))
 	}
 	if !strings.Contains(string(raw), `"workspaceScopedVerification":true`) {
 		t.Errorf("digest missing workspaceScopedVerification:true: %s", string(raw))

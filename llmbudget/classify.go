@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Class is an LLM provider's timeout class (ADR-071 D3): it selects the
+// Class is an LLM provider's timeout class (ADR-004 D3): it selects the
 // floor/ceiling envelope bounding a model's budget and the ladder's fallback.
 type Class string
 
@@ -24,11 +24,11 @@ const (
 )
 
 // EmbeddedProviderName is the provider name that classifies as embedded by
-// definition (c0wrk ADR-071 D3); the embedding host (c0wrk) reserves it
+// definition (ADR-004 D3); the embedding host reserves it
 // against user-created providers.
 const EmbeddedProviderName = "embedded"
 
-// Floor returns the minimum adaptive budget for the class (ADR-071 D8).
+// Floor returns the minimum adaptive budget for the class (ADR-004 D8).
 func (c Class) Floor() time.Duration {
 	switch c {
 	case ClassLocal:
@@ -40,7 +40,7 @@ func (c Class) Floor() time.Duration {
 	}
 }
 
-// Ceiling returns the maximum adaptive budget for the class (ADR-071 D8).
+// Ceiling returns the maximum adaptive budget for the class (ADR-004 D8).
 func (c Class) Ceiling() time.Duration {
 	switch c {
 	case ClassLocal:
@@ -66,7 +66,7 @@ func ParseClass(s string) (Class, bool) {
 	return ClassRemote, false
 }
 
-// Classify resolves a provider's class (ADR-071 D3): an explicit
+// Classify resolves a provider's class (ADR-004 D3): an explicit
 // `timeout_class` override wins — even over the name-based embedded rule —
 // else the reserved name "embedded" is embedded, loopback local, rest remote.
 // An unrecognized override counts as absent (the config load gate rejects

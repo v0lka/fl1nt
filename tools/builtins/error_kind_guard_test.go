@@ -14,7 +14,8 @@ import (
 )
 
 // TestNoArgumentContractOnPlainErrorResult is the builtins' half of the typed
-// error-class contract (c0wrk ADR-137; specs/contracts/tools.md): a builtin's
+// error-class contract (specs/decisions/005-tool-error-kind-contract.md;
+// specs/contracts/tools.md): a builtin's
 // OWN argument-contract refusal — a required parameter missing, a cross-field
 // rule violated, a value out of the allowed range — must be reported through
 // tools.InvalidCallResult (ErrorKind invalid_call), never through a plain
@@ -30,7 +31,7 @@ import (
 // wrapped %v error) do not match and stay legitimate ErrorResult sites. The
 // scan is AST-based over every non-test file of this package and its
 // subpackages, so comments and literals that merely mention the phrase are
-// ignored. It mirrors c0wrk's core/tools/error_kind_test.go guard; the
+// ignored. It mirrors the same guard at the tools package level; the
 // sibling subpackages (websearch, …) are covered by the same walk.
 func TestNoArgumentContractOnPlainErrorResult(t *testing.T) {
 	_, thisFile, _, ok := runtime.Caller(0)

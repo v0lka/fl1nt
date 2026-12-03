@@ -230,12 +230,12 @@ func parseProxyURL(rawURL string) (*url.URL, error) {
 
 // BypassMatcher is the single authority on proxy-bypass semantics: the proxy
 // transport's own Proxy function and the per-provider TLS resolvers
-// (fl1nt/llmtls — c0wrk ADR-054's "bypass re-arms the pin") must never diverge.
+// (fl1nt/llmtls — ADR-003's "bypass re-arms the pin") must never diverge.
 // Entries match case-insensitively; "*.example.com" matches every subdomain.
 //
 // The zero value matches nothing (dial policy degenerates to "everything
 // proxied"); it is safe to construct one via the zero value + Assign in hot
-// paths. The pin/bypass interaction is recorded in c0wrk ADR-054.
+// paths. The pin/bypass interaction is recorded in ADR-003.
 type BypassMatcher struct {
 	set map[string]struct{}
 }

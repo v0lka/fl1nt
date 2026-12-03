@@ -87,7 +87,7 @@ var finishRubricSections = []string{"Purpose:", "Use when:", "Inputs:", "Outputs
 // rubric cannot regress. finish is special — its description is declared as a
 // raw constant in this package rather than sourced from tools/builtins — so it
 // needs its own guard mirroring descriptions_guard_test.go. Host UIs (e.g.
-// c0wrk's tool picker tooltip) render tool descriptions with a line-based
+// a tool picker tooltip) render tool descriptions with a line-based
 // markdown reformatter, so every label must begin its own line, and the Inputs
 // section must name the `answer` field so the model knows what to pass.
 func TestFinishDescriptionFollowsRubric(t *testing.T) {

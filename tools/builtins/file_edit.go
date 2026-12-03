@@ -195,7 +195,8 @@ func (t *EditFileTool) Execute(ctx context.Context, input json.RawMessage) (tool
 		if info, statErr := os.Stat(writePath); statErr == nil && info.Size() > int64(t.limits.MaxEditFileBytes) {
 			// Over-limit target: the remedy is a different tool or chunked
 			// reading, not reshaped arguments — zero class, recorded decision
-			// (c0wrk ADR-137; see specs/domains/tool-system/builtins.md).
+			// (specs/decisions/005-tool-error-kind-contract.md; see
+			// specs/domains/tool-system/builtins.md).
 			return tools.ToolResult{
 				Content: fmt.Sprintf("refusing to edit: file is %d bytes, exceeding the %d byte edit limit: %s",
 					info.Size(), t.limits.MaxEditFileBytes, writePath),

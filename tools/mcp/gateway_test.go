@@ -46,7 +46,7 @@ func TestGateway_ReconfigureAfterStopRefused(t *testing.T) {
 
 	err := gateway.Reconfigure(context.Background(), GatewayConfig{
 		Servers: map[string]ServerEntry{
-			"reborn": {Transport: "stdio", Command: "/nonexistent/c0wrk-reconfigure-after-stop"},
+			"reborn": {Transport: "stdio", Command: "/nonexistent/reconfigure-after-stop"},
 		},
 	}, sdktools.NewToolRegistry(), func(s string) string { return s })
 	if err == nil {
@@ -1545,7 +1545,7 @@ func TestGateway_SetDefaultWorkDir_RebaselinesInheritedWorkDir(t *testing.T) {
 }
 
 // TestGateway_Reconfigure_AfterDefaultWorkDirMove_NoReconnect is the end-to-end
-// regression for finding D1. c0wrk calls SetDefaultWorkDir on every project
+// regression for finding D1. A host calls SetDefaultWorkDir on every project
 // switch — a "pure field write" that by contract only affects servers spawned
 // or restarted afterwards. Before the fix the move was invisible to
 // expandedConfigs, so the NEXT Reconfigure resolved every inheriting server
@@ -1603,7 +1603,7 @@ func TestGateway_Reconfigure_AfterDefaultWorkDirMove_NoReconnect(t *testing.T) {
 
 	// Guard against over-fixing: a genuine per-server edit must still reconnect.
 	edited := entry
-	edited.Env = map[string]string{stdioHelperEnvVar: stdioHelperWedge, "SP4RK_MCP_EXTRA": "1"}
+	edited.Env = map[string]string{stdioHelperEnvVar: stdioHelperWedge, "FL1NT_MCP_EXTRA": "1"}
 	if err := gw.Reconfigure(ctx, GatewayConfig{
 		Servers: map[string]ServerEntry{"helper": edited},
 	}, registry, expand); err != nil {

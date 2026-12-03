@@ -94,7 +94,7 @@ func TestOpenAIProvider_Integration(t *testing.T) {
 func TestOpenAIProvider_BuildChatParams_HoistsNonLeadingSystemMessage(t *testing.T) {
 	// Regression: vLLM serving Qwen rejects any system message that is not at
 	// the very beginning with HTTP 400 "System message must be at the
-	// beginning". sp4rk's prompt assembly can emit a non-leading system message
+	// beginning". A host's prompt assembly can emit a non-leading system message
 	// (e.g. the plan as a trailing system message after the task, or a system
 	// message carried inside injected conversation history). buildChatParams
 	// must hoist every system message to the front so the Chat Completions
@@ -1438,8 +1438,8 @@ func TestOpenAIProvider_BuildChatParams_GLMReasoning(t *testing.T) {
 		}
 	})
 
-	t.Run("glm-5.2 off (the c0wrk spelling) disables thinking, not the vendor default", func(t *testing.T) {
-		// c0wrk stores "off" in its small-LLM config; without the
+	t.Run("glm-5.2 off (the lowercase host spelling) disables thinking, not the vendor default", func(t *testing.T) {
+		// A host stores "off" in its small-LLM config; without the
 		// case-insensitive sentinel it fell through the switch, set no
 		// fields, and GLM 5.2's thinking-enabled default silently won.
 		out := build(t, "glm-5.2", "off")
@@ -1493,7 +1493,7 @@ func TestOpenAIProvider_BuildChatParams_GLMReasoning(t *testing.T) {
 	})
 
 	t.Run("glm-5.1 keeps legacy binary thinking, normalized to wire values", func(t *testing.T) {
-		// The family options spell the control "On"/"Off" (and c0wrk stores
+		// The family options spell the control "On"/"Off" (and a host stores
 		// "off"), but the wire values are "enabled"/"disabled" — passing the
 		// option spelling through verbatim sends an invalid thinking.type.
 		out := build(t, "glm-5.1", "Off")
@@ -1593,7 +1593,7 @@ func TestOpenAIProvider_BuildChatParams_DeepSeekReasoning(t *testing.T) {
 		assertDisabled(t, "Off")
 	})
 
-	t.Run("lowercase off (the c0wrk spelling) also disables", func(t *testing.T) {
+	t.Run("lowercase off (the host spelling) also disables", func(t *testing.T) {
 		assertDisabled(t, "off")
 	})
 
@@ -1614,7 +1614,7 @@ func TestOpenAIProvider_BuildChatParams_DeepSeekReasoning(t *testing.T) {
 	})
 
 	t.Run("generic effort spellings normalize to documented values", func(t *testing.T) {
-		// A host's generic value set (c0wrk model profiles allow
+		// A consumer's generic value set (its model profiles allow
 		// low/medium) must honor its intent: thinking ON at the mapped
 		// effort, normalized client-side to the documented enum.
 		assertEnabledAtEffort(t, "low", "low")
@@ -1717,7 +1717,7 @@ func TestOpenAIProvider_BuildChatParams_QwenReasoning(t *testing.T) {
 		}
 	})
 
-	t.Run("lower-case off (c0wrk stored value) disables thinking", func(t *testing.T) {
+	t.Run("lower-case off (host stored value) disables thinking", func(t *testing.T) {
 		out := build(t, "qwen3.8-27b", "off")
 		if out["enable_thinking"] != false {
 			t.Errorf("enable_thinking = %v, want false", out["enable_thinking"])
@@ -2421,7 +2421,7 @@ func TestApplyQwenReasoning_WireSpelling(t *testing.T) {
 // TestApplyQwenReasoning_VendorDefaultWireByteIdentical is the byte-level
 // regression guard for the wire switch: with the vendor-default spelling (the
 // zero value, i.e. what every provider that does not opt in gets) the
-// serialized reasoning extras must be exactly what sp4rk emitted before
+// serialized reasoning extras must be exactly what the wire emitted before
 // ReasoningWire existed, and no chat_template_kwargs object may appear.
 func TestApplyQwenReasoning_VendorDefaultWireByteIdentical(t *testing.T) {
 	rows := []struct {

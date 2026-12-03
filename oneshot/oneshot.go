@@ -71,7 +71,7 @@ import (
 )
 
 // Caller is the minimal LLM surface Do needs. Any agent.LLMCaller
-// (sp4rk's executor caller interface) and any *llm.Router satisfy it, so
+// (the executor's caller interface) and any *llm.Router satisfy it, so
 // hosts pass their existing caller without adaptation.
 type Caller interface {
 	Call(ctx context.Context, req llm.ChatRequest) (resp *llm.ChatResponse, err error)

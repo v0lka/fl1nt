@@ -1,7 +1,5 @@
 # String Utilities
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Purpose
 
 Leaf string helpers shared across the engine: rune-safe truncation for display-facing text (step titles, tool-call previews, judge reasoning) and an invisible-character trim set for deciding whether LLM output carries visible content. The package is imported by `agent`, `llm`, `memory`, `orchestration`, `planner`, and `tools`, and imports nothing engine-internal.
@@ -64,4 +62,5 @@ New string helpers join this package when they are engine-generic and dependency
 
 ## Related Specs
 
-- [Architecture Layers](https://github.com/v0lka/sp4rk/blob/main/specs/architecture/layers.md) - strutil is a supporting leaf package consumed across all layers with no upward dependencies
+- [pathutil](pathutil.md) - the sibling leaf package; path-shaped helpers live there instead
+

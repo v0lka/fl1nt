@@ -20,38 +20,38 @@ import (
 func TestFinalizeToolCallArguments_BareListDecodesIntoFactInputs(t *testing.T) {
 	var buf bytes.Buffer
 	calls := []llm.ToolCall{
-		{ID: "call_1", Name: "store_fact", Input: json.RawMessage(`{"keywords": sp4rk, inputvalidate, review, scope, git}`)},
-		{ID: "call_2", Name: "search_facts", Input: json.RawMessage(`{"keywords": sp4rk, review}`)},
+		{ID: "call_1", Name: "store_fact", Input: json.RawMessage(`{"keywords": alpha, inputvalidate, review, scope, git}`)},
+		{ID: "call_2", Name: "search_facts", Input: json.RawMessage(`{"keywords": alpha, review}`)},
 	}
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	llm.FinalizeToolCallArgumentsForTest(logger, "acme", "length", "test-model", calls)
 
-	if want := `{"keywords": ["sp4rk","inputvalidate","review","scope","git"]}`; string(calls[0].Input) != want {
+	if want := `{"keywords": ["alpha","inputvalidate","review","scope","git"]}`; string(calls[0].Input) != want {
 		t.Fatalf("store_fact input = %q, want %q", calls[0].Input, want)
 	}
 	var stored builtins.StoreFactInput
 	if err := json.Unmarshal(calls[0].Input, &stored); err != nil {
 		t.Fatalf("repaired store_fact input does not decode: %v", err)
 	}
-	if want := []string{"sp4rk", "inputvalidate", "review", "scope", "git"}; !reflect.DeepEqual(stored.Keywords, want) {
+	if want := []string{"alpha", "inputvalidate", "review", "scope", "git"}; !reflect.DeepEqual(stored.Keywords, want) {
 		t.Errorf("store_fact keywords = %v, want %v", stored.Keywords, want)
 	}
 
-	if want := `{"keywords": ["sp4rk","review"]}`; string(calls[1].Input) != want {
+	if want := `{"keywords": ["alpha","review"]}`; string(calls[1].Input) != want {
 		t.Fatalf("search_facts input = %q, want %q", calls[1].Input, want)
 	}
 	var searched builtins.SearchFactsInput
 	if err := json.Unmarshal(calls[1].Input, &searched); err != nil {
 		t.Fatalf("repaired search_facts input does not decode: %v", err)
 	}
-	if want := []string{"sp4rk", "review"}; !reflect.DeepEqual(searched.Keywords, want) {
+	if want := []string{"alpha", "review"}; !reflect.DeepEqual(searched.Keywords, want) {
 		t.Errorf("search_facts keywords = %v, want %v", searched.Keywords, want)
 	}
 
 	// Both repaired calls log at Warn with the pre-repair payload attached.
 	s := buf.String()
 	for _, want := range []string{"level=WARN", "repaired=true", "raw_arguments=",
-		`raw_arguments="{\"keywords\": sp4rk`} {
+		`raw_arguments="{\"keywords\": alpha`} {
 		if !strings.Contains(s, want) {
 			t.Errorf("log output missing %q: %s", want, s)
 		}

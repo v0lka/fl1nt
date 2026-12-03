@@ -76,10 +76,10 @@ func (s *JudgeSeverity) UnmarshalJSON(data []byte) error {
 
 // JudgeReasonCode is a stable, machine-checkable classification of the reason
 // behind a judge escalation. Unlike Reason — human-readable prose that may be
-// reworded freely — codes are a cross-repository contract: hosts downstream
-// (for example c0wrk's canonical hard-reason backstop) key deterministic
-// policy decisions off the code instead of matching prose. A published code
-// must never be renamed or reused; add new codes instead. The empty value
+// reworded freely — codes are a contract across the stack: hosts key
+// deterministic policy decisions off the code instead of matching prose. A
+// published code must never be renamed or reused; add new codes instead. The
+// empty value
 // means "unclassified" — hosts decide unclassified outcomes by their own
 // fail-closed policy, never by matching the prose. See [IsCanonicalReasonCode]
 // for the subset of codes a host must never auto-override.
@@ -117,8 +117,8 @@ const (
 	ReasonCodeUnassessablePath JudgeReasonCode = "unassessable_path"
 	// ReasonCodeSymlinkEscape marks an input that traverses symlinks
 	// resolving outside the session roots. Set by hosts that run symlink
-	// detection over tool input (e.g. c0wrk's registry gate), since the
-	// sp4rk walker reports traversals rather than a JudgeOutcome.
+	// detection over tool input rather than through the symlink walker,
+	// which reports traversals rather than a JudgeOutcome.
 	ReasonCodeSymlinkEscape JudgeReasonCode = "symlink_escape"
 	// ReasonCodeSymlinkSuspicious is retained for contract stability but is
 	// no longer fired: it classified symlink input that could not be fully
@@ -231,8 +231,8 @@ const (
 // command_unbounded_analysis (the analyzer's ⊤ limitation) and
 // command_external_content_ingest (a download-client ingest flow) are hard but
 // non-canonical, so a strict judge may positively clear them. The soft scope
-// codes are likewise not canonical. This mirrors the set hosts such as c0wrk
-// (its "canonical hard reason" backstop) key deterministic policy off.
+// codes are likewise not canonical. This is the set a host's "canonical hard
+// reason" backstop keys deterministic policy off.
 var canonicalReasonCodes = map[JudgeReasonCode]bool{
 	ReasonCodeCommandBlacklist:               true,
 	ReasonCodeCommandExfilFlow:               true,

@@ -1,7 +1,5 @@
 # HTTP Proxy Infrastructure
 
-> **Provenance**: descended from c0wrk `core/proxy` (the descend set of c0wrk [ADR-140 §7](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the code and tests moved verbatim, host-specific config keys (`proxy.*`) stay host-side and arrive through `Config`.
-
 ## Purpose
 
 Builds the proxy-aware outbound transport every host HTTP client can share: proxy routing with bypass semantics, operator-supplied CA trust, child-process environment export, and URL masking for display. The package owns transport composition, not protocol clients.
@@ -55,7 +53,7 @@ host config → proxy.Config
 
 ## Configuration
 
-No config file: the host maps its own `proxy.*` section onto `Config` (c0wrk's `backend/configadapter.go`) and expands `${VAR}` in the values before handing them in.
+No config file: the host maps its own `proxy.*` section onto `Config` and expands `${VAR}` in the values before handing them in.
 
 ## Extension Points
 
@@ -64,6 +62,5 @@ No config file: the host maps its own `proxy.*` section onto `Config` (c0wrk's `
 
 ## Related Specs
 
-- c0wrk [ADR-140 §7](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md) - the descend-set rules
 - [llmtls.md](llmtls.md) - the TLS pin resolvers consuming `BypassMatcher`/`DialPolicy`
 - [llmbudget.md](llmbudget.md) - the request budget layered on a proxy-aware transport

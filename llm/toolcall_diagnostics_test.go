@@ -225,8 +225,8 @@ func TestRepairToolCallInput(t *testing.T) {
 		{"arbitrary valid object untouched", `{"keywords":["a","b"]}`, "", false},
 		// Quirk 4: unquoted comma-separated bare list under the known key
 		// `keywords` — the store_fact/search_facts burst shape.
-		{"single bare keyword", `{"keywords": sp4rk}`, `{"keywords": ["sp4rk"]}`, true},
-		{"bare keyword list", `{"keywords": sp4rk, inputvalidate, review, scope, git}`, `{"keywords": ["sp4rk","inputvalidate","review","scope","git"]}`, true},
+		{"single bare keyword", `{"keywords": alpha}`, `{"keywords": ["alpha"]}`, true},
+		{"bare keyword list", `{"keywords": alpha, inputvalidate, review, scope, git}`, `{"keywords": ["alpha","inputvalidate","review","scope","git"]}`, true},
 		{"bare list without whitespace", `{"keywords":a,b}`, `{"keywords":["a","b"]}`, true},
 		{"bare list with newline between tokens", "{\"keywords\": a,\n\tb}", `{"keywords": ["a","b"]}`, true},
 		{"digits and underscores in tokens", `{"keywords": w_1, w2b}`, `{"keywords": ["w_1","w2b"]}`, true},

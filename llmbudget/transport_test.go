@@ -207,7 +207,7 @@ func TestTransportUnknownModelArmsWarmupNotATrainedModelBudget(t *testing.T) {
 }
 
 // The transport reports the WINNING provider attempt's duration to a
-// caller-installed recorder (ADR-071 D1), and only once the body has completed
+// caller-installed recorder (ADR-004 D1), and only once the body has completed
 // — the value the ingest uses instead of the router-call aggregate.
 func TestTransportRecordsWinningAttemptDuration(t *testing.T) {
 	// A measurable delay: the assertion below requires a POSITIVE duration, and

@@ -14,7 +14,7 @@ import (
 // TestRipgrepTool_HonorsRootAiignoreWithChecker verifies that, when an
 // IgnoreChecker is plumbed through the context, ripgrep honours a root-level
 // .aiignore: files listed in .aiignore are excluded from search results while
-// non-ignored files are still searched. (.aiignore is a c0wrk-specific name
+// non-ignored files are still searched. (.aiignore is a host-chosen name
 // that ripgrep does NOT honour by default.)
 //
 // Mechanism: ripgrep post-filters every emitted match/context path through the

@@ -63,7 +63,7 @@ func (g *Gateway) log() *slog.Logger {
 // so the move does not spuriously reconnect already-connected servers.
 //
 // By contract this is a pure field write: it retargets the directory that
-// servers spawned or restarted AFTERWARDS will use — c0wrk calls it on every
+// servers spawned or restarted AFTERWARDS will use — a host calls it on every
 // project switch, and it must not tear down the live connections. But the
 // inherited directory is baked into each connected server's expandedConfigs
 // entry, the snapshot Reconfigure diffs against. Leaving it stale would make

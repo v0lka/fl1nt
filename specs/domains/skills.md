@@ -1,10 +1,8 @@
 # Skills
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Purpose
 
-Discovery, parsing, and serving of Agent Skills following the open agentskills.io specification. Skills are markdown documents (`SKILL.md`) with YAML frontmatter that bundle instructions and optional resources an agent can activate on demand. `SkillManager` discovers skills from configured directories, parses them, and serves their metadata/bodies; the [router](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md) matches skill descriptors to requests.
+Discovery, parsing, and serving of Agent Skills following the open agentskills.io specification. Skills are markdown documents (`SKILL.md`) with YAML frontmatter that bundle instructions and optional resources an agent can activate on demand. `SkillManager` discovers skills from configured directories, parses them, and serves their metadata/bodies; the router matches skill descriptors to requests.
 
 ## Key Files
 
@@ -109,6 +107,4 @@ A skill whose `name` does not match its parent directory name is rejected.
 ## Related Specs
 
 - [safeio.md](safeio.md) — read hardening (`ReadFile`, size cap, regular-files-only) behind SKILL.md and resource reads
-- [orchestration/router.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/router.md) — matches `SkillDescriptor`s to requests
-- [orchestration/planner.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/planner.md) — consumes activated skills via host context functions
 - [tool-system/builtins.md](tool-system/builtins.md) — `read_skill_resource` tool

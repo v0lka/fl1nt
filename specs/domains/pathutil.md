@@ -1,7 +1,5 @@
 # Path Utilities
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Role
 
 Reusable filesystem-path algorithms with no knowledge of any application's directory layout: symlink-aware containment checks, component splitting, filesystem case-sensitivity probing, longest-existing-prefix symlink resolution, and pure duplicate-component repair. Safe for use from any layer.
@@ -39,4 +37,3 @@ Reusable filesystem-path algorithms with no knowledge of any application's direc
 
 - [safeio.md](safeio.md) - `MkdirAllRealWithin` resolves its containment boundary through `ResolveExistingPrefix` and `IsWithinPath`
 - [Skills](skills.md) - `SafeResolvePath` resolves the joined resource path through `ResolveExistingPrefix` and verifies containment with `IsWithinPath`
-- [Architecture Layers](https://github.com/v0lka/sp4rk/blob/main/specs/architecture/layers.md) - pathutil is a leaf utility package; the import rule keeps it free of upward dependencies

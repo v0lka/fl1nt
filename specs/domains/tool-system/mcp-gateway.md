@@ -1,7 +1,5 @@
 # MCP Gateway
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Role
 
 Manages connections to external MCP (Model Context Protocol) servers, discovers their tools at runtime via the MCP `tools/list` call, and proxies tool execution through the `ToolRegistry`. With it, an agent can call tools hosted by databases, APIs, filesystems, browsers, or any process that speaks MCP — without writing custom Go code per server.
@@ -133,5 +131,4 @@ MCP failures are **non-fatal** — a single broken server never prevents the age
 
 - [README.md](README.md) — tool system overview and policy enforcement
 - [builtins.md](builtins.md) — built-in tool catalog
-- [../orchestration/executor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — MCP cache TTL and untrusted wrapping
 - [../memory/compaction.md](../memory/compaction.md) — MCP-sourced cache entries expire on TTL

@@ -258,7 +258,7 @@ func TestServer_Connect_HTTPCrossOriginRedirectRefused(t *testing.T) {
 }
 
 // TestServer_Connect_SuppliedClientCrossOriginRedirectRefused verifies the
-// host-supplied client path (c0wrk's proxy client is threaded through
+// host-supplied client path (a proxy client is threaded through
 // ServerConfig.HTTPClient): the redirect pinning applies on a shallow copy —
 // the connection is refused and the caller's client keeps CheckRedirect nil.
 func TestServer_Connect_SuppliedClientCrossOriginRedirectRefused(t *testing.T) {

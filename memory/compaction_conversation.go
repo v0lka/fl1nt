@@ -179,7 +179,7 @@ func compactConversationHierarchical(ctx context.Context, msgs []llm.Message, cf
 // zone spans up to the CUMULATIVE boundary middleEnd = int(n·(distant+middle)),
 // leaving the recent zone as the remainder n − middleEnd. Ratios ≤ 0 — or
 // non-finite (YAML ".nan"/".inf" parses to NaN/Inf, whose int conversion is
-// implementation-defined per the Go spec) — fall back to sp4rk's defaults
+// implementation-defined per the Go spec) — fall back to the defaults
 // (0.4/0.3/0.3). The clamps shrink the middle (then the distant) zone so the
 // recent zone always keeps at least the final message, and a history too short
 // to form a distant zone is a no-op (both zones empty).

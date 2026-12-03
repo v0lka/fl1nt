@@ -1,14 +1,11 @@
 # Tool System
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Purpose
 
 Provides the tool abstraction for the agent: a single `Tool` interface, a thread-safe `ToolRegistry`, the execution pipeline with fail-closed policy enforcement, and metadata for the planner/executor to reason about available tools without holding live references. Tools are the agent's interface to the outside world (filesystem, shell, web, external MCP servers). Host applications extend the SDK by registering built-in tools, custom tools, and MCP-proxied tools into the registry.
 
 ## Key Files
 
-- `github.com/v0lka/fl1nt/tools` — `Tool` interface, `BaseTool`, `ToolResult` (including the image channel `ToolResult.Images`, [ADR-015](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/015-tool-result-image-channel.md)), `ToolPolicy`, `ToolJudger` (`JudgeOutcome` + `JudgeSeverity` + `JudgeReasonCode`), `ToolJudge` (`StrictJudgeRequest`, `Judge`/`JudgeStrict`), `ToolDescriptor` (carries `Group`), `ToolRegistry`, `StripParamsFromSchema`
 - `github.com/v0lka/fl1nt/tools/group.go` — `ToolGroup` and the 8 declared groups (`execute`, `local_read`, `local_write`, `remote_read`, `remote_write`, `system`, `local_mcp`, `remote_mcp`), `AllToolGroups()`, `IsValidToolGroup()`, `MCPToolGroup(transport)`
 - `github.com/v0lka/fl1nt/tools` (registry) — `Register`/`RegisterWithSource`/`RegisterWithSourceCategory`, `Execute` (pre-dispatch input validation + fail-closed policy enforcement), `List`/`ListFiltered`, MCP shadowing protection
 - `github.com/v0lka/fl1nt/tools/inputvalidate.go` — `ValidateToolInput(tool, schema, input)` (always the strict built-in closed-set default), `ValidateToolInputForCategory(tool, schema, input, category)` (the same category-dependent default the registry applies — closed set for `SourceCategoryCore`, open set for `SourceCategoryMCP`), and `InputValidationError`: the recursive structural tool-input validator `Execute` enforces before any policy (see [Input Validation](#input-validation) below); `SetInputValidationEnabled` on the registry is the opt-out handle
@@ -149,7 +146,7 @@ registry.SetConfirmFunc(myConfirmFunc)   // consulted for PolicyUserConfirm + ju
 registry.SetInputValidationEnabled(false) // opt out of pre-dispatch input validation (enabled by default)
 ```
 
-Stage 1 truncation limits are configured per tool on the executor (see [../orchestration/executor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md)); tool result budget (Stage 2) is configured on the executor's `ToolResultBudget`.
+Stage 1 truncation limits are configured per tool on the executor; tool result budget (Stage 2) is configured on the executor's `ToolResultBudget`.
 
 ## Extension Points
 
@@ -163,5 +160,4 @@ Stage 1 truncation limits are configured per tool on the executor (see [../orche
 
 - [builtins.md](builtins.md) — built-in tool catalog and extension guide
 - [mcp-gateway.md](mcp-gateway.md) — MCP server lifecycle and dynamic tool discovery
-- [../orchestration/executor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — tool execution, truncation, caching, trust classification
 - [../memory/compaction.md](../memory/compaction.md) — `ToolResultCache` and history mutation

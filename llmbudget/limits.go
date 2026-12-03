@@ -3,13 +3,13 @@ package llmbudget
 import "time"
 
 // This file owns the numeric constants that cross the layer boundary
-// (c0wrk ADR-071 D8): exported so the embedding host can validate against
+// (ADR-004 D8): exported so the embedding host can validate against
 // the very same figures — a bound at only one layer is one an operator can
 // walk around by hand-editing their config.
 
 const (
 	// FloorRemote is the remote minimum: never clips a healthy hosted call,
-	// and a wedged one surfaces within the legacy regime (ADR-071 D8).
+	// and a wedged one surfaces within the legacy regime (ADR-004 D8).
 	FloorRemote time.Duration = 120 * time.Second
 
 	// FloorLocal is the local minimum (loopback openai_compatible endpoints).
@@ -19,14 +19,14 @@ const (
 	FloorEmbedded time.Duration = 600 * time.Second
 
 	// CeilingRemote is exactly the legacy fixed 600 s: remote is never worse
-	// than today's regime (ADR-071 Consequences).
+	// than today's regime (ADR-004 Consequences).
 	CeilingRemote time.Duration = 600 * time.Second
 
 	// CeilingLocal is 30 minutes of headroom for long local reasoning traces
 	// (the measured 21-minute trace motivated this figure).
 	CeilingLocal time.Duration = 1800 * time.Second
 
-	// CeilingEmbedded is the embedded maximum (ADR-071 D8).
+	// CeilingEmbedded is the embedded maximum (ADR-004 D8).
 	CeilingEmbedded time.Duration = 1800 * time.Second
 )
 

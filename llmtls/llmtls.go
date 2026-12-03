@@ -1,7 +1,7 @@
 // Package llmtls provides per-provider TLS verification overrides for
 // self-signed LLM endpoints: the pin is the switch (empty pin = system
 // verification; no accept-any state); a proxy wins except on bypassed
-// hosts. Design record: c0wrk ADR-054 ("per-provider TLS pinning").
+// hosts. Design record: specs/decisions/003-per-provider-tls-pinning.md.
 package llmtls
 
 import (
@@ -25,13 +25,13 @@ import (
 const FetchFingerprintTimeout = 10 * time.Second
 
 // ErrPinMismatch is returned (wrapped) on a pin mismatch; it carries no
-// certificate material (c0wrk ADR-054).
+// certificate material (ADR-003).
 var ErrPinMismatch = errors.New("fingerprint mismatch")
 
 // DialPolicy answers whether a dial goes through the operator's proxy or
-// straight to the endpoint — the gate for whether a pin applies (c0wrk
-// ADR-054). ProxyActive is the
-// effective-proxy rule; a bypassed target dials direct, so its pin re-arms.
+// straight to the endpoint — the gate for whether a pin applies (ADR-003).
+// ProxyActive is the effective-proxy rule; a bypassed target dials direct,
+// so its pin re-arms.
 type DialPolicy struct {
 	ProxyActive    bool
 	TargetBypassed bool
@@ -44,7 +44,7 @@ var ZeroDialPolicy = DialPolicy{}
 // unchanged (same pointer), non-empty pin → a clone whose transport accepts
 // only the certificate whose SPKI SHA-256 (base64) equals the pin. base is
 // never mutated (nil → fresh default-timeout client); the clone keeps
-// base's Timeout (c0wrk ADR-054).
+// base's Timeout (ADR-003).
 func Client(base *http.Client, fingerprint string, logger *slog.Logger) *http.Client {
 	pin := normalizePin(fingerprint)
 	if pin == "" {
@@ -66,7 +66,7 @@ func Client(base *http.Client, fingerprint string, logger *slog.Logger) *http.Cl
 // llm.ProviderEntry — the chat/inference dial path: nil while the proxy
 // dials or no pin is set (the router-level fallback carries the long LLM
 // timeout; the proxy client would cap every inference request), else a
-// pinned clone with the proxy routing stripped (c0wrk ADR-054).
+// pinned clone with the proxy routing stripped (ADR-003).
 func RouterEntryClient(policy DialPolicy, base *http.Client, fingerprint string, logger *slog.Logger) *http.Client {
 	if policy.ProxyActive && !policy.TargetBypassed {
 		return nil
@@ -143,7 +143,7 @@ func TargetHost(rawURL string) string {
 }
 
 // warnInvalidPin logs a Warn for a pin that cannot be base64(SHA-256) —
-// diagnostic only (ADR-054): the handshake still fails with ErrPinMismatch,
+// diagnostic only (ADR-003): the handshake still fails with ErrPinMismatch,
 // but a typo'd paste is distinguishable from a genuine key rotation.
 func warnInvalidPin(pin string, logger *slog.Logger) {
 	if pin == "" || logger == nil {
@@ -159,7 +159,7 @@ func warnInvalidPin(pin string, logger *slog.Logger) {
 // pinnedTransport derives the pin-only *http.Transport from base (nil →
 // default). The result is a concrete *http.Transport — not a wrapper — so
 // http.Client.CloseIdleConnections reaches the derived client's pool
-// (c0wrk ADR-054).
+// (ADR-003).
 func pinnedTransport(base http.RoundTripper, pin string, logger *slog.Logger) *http.Transport {
 	tlsCfg := &tls.Config{
 		// Deliberate, user-opted-in bypass (gosec G402): system verification
@@ -224,7 +224,7 @@ func SPKIFingerprint(cert *x509.Certificate) string {
 }
 
 // normalizePin strips whitespace so values pasted with line wraps still
-// match (ADR-054); comparison stays case-sensitive.
+// match (ADR-003); comparison stays case-sensitive.
 func normalizePin(pin string) string {
 	return strings.Map(func(r rune) rune {
 		switch r {
@@ -239,8 +239,8 @@ func normalizePin(pin string) string {
 // FetchFingerprint performs an unverified TLS handshake against rawURL and
 // returns the leaf certificate's SPKI fingerprint — the settings UI "Get"
 // button. Unconditional w.r.t. any configured pin (takes and reads none),
-// no HTTP request, no API key; non-https schemes rejected up front (c0wrk
-// ADR-054).
+// no HTTP request, no API key; non-https schemes rejected up front
+// (ADR-003).
 func FetchFingerprint(ctx context.Context, rawURL string, logger *slog.Logger) (string, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {

@@ -93,8 +93,8 @@ func TestDeleteFileTool_JudgeSeverity_ContainmentIsSoft(t *testing.T) {
 }
 
 // TestFileToolGroupsByCapability verifies the group taxonomy of the file
-// builtins directly (the full all-builtins iteration lives in the root
-// sp4rk package; the shell tools are covered by platform-tagged tests).
+// builtins directly (the full all-builtins iteration lives outside this test;
+// the shell tools are covered by platform-tagged tests).
 func TestFileToolGroupsByCapability(t *testing.T) {
 	tests := []struct {
 		tool tools.Tool

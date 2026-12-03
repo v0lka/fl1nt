@@ -26,7 +26,7 @@ const (
 	// (web_fetch, web_search).
 	GroupRemoteRead ToolGroup = "remote_read"
 	// GroupRemoteWrite marks tools that send or mutate data on remote systems.
-	// No sp4rk builtin currently declares it; the group exists so that
+	// No current builtin declares it; the group exists so that
 	// outbound-mutating tools (custom tools, future builtins) get a truthful
 	// tag instead of degrading into a less-accurate one.
 	GroupRemoteWrite ToolGroup = "remote_write"

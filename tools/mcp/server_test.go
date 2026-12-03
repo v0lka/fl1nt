@@ -540,7 +540,7 @@ func TestSafeStdioEnv_StripsSchemeLessProxyCredentials(t *testing.T) {
 
 // stdioHelperEnvVar selects the scripted-server behavior when the test binary is
 // re-executed as a helper subprocess.
-const stdioHelperEnvVar = "SP4RK_MCP_STDIO_HELPER_TEST"
+const stdioHelperEnvVar = "FL1NT_MCP_STDIO_HELPER_TEST"
 
 // Scripted-helper modes.
 const (
@@ -604,7 +604,7 @@ const rawSchemaToolListJSON = `{"tools":[{"name":"raw_tool","description":"uses 
 
 // stdioHelperPidFileEnv names the file the tree helper writes its grandchild's
 // pid to, so the test can assert the grandchild dies with the process group.
-const stdioHelperPidFileEnv = "SP4RK_MCP_STDIO_HELPER_PIDFILE"
+const stdioHelperPidFileEnv = "FL1NT_MCP_STDIO_HELPER_PIDFILE"
 
 // TestMain lets the same test binary act as a scripted stdio MCP server when it
 // is re-executed with stdioHelperEnvVar set.

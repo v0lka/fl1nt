@@ -1,7 +1,5 @@
 # Per-Provider TLS Pinning
 
-> **Provenance**: descended from c0wrk `core/llmtls` (c0wrk [ADR-054](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/054-per-provider-tls-pinning.md), the descend set of c0wrk [ADR-140 §7](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the code and tests moved verbatim, host-specific config keys stay host-side and arrive through parameters.
-
 ## Purpose
 
 Lets a host reach self-signed or internal-PKI LLM endpoints without giving up peer authentication: an SPKI pin replaces system CA verification for one provider dial. The pin is the only switch — exactly two states exist, and there is no configured state that accepts an arbitrary certificate.
@@ -61,16 +59,15 @@ host builder, per provider entry with a non-empty fingerprint
 
 ## Configuration
 
-No config file here: the host feeds `tls_fingerprint`-style keys in as plain values and owns the forms/buttons that surface them (c0wrk: Settings → LLM per-provider pin block, the Get-fingerprint probe RPC).
+No config file here: the host feeds `tls_fingerprint`-style keys in as plain values and owns the UI that surfaces them (for example a per-provider pin block and a fingerprint probe).
 
 ## Extension Points
 
 - A new dial path in the host picks its resolver by the table above — a path with a router-level fallback client uses `RouterEntryClient`; a standalone dial uses `DirectDialClient`.
-- Layering with other transports: the pin needs a concrete `*http.Transport` beneath it to hold its `tls.Config`, so it sits at the bottom of any wrapper chain (c0wrk wires `ensure-loaded → budget → pin → dial`).
+- Layering with other transports: the pin needs a concrete `*http.Transport` beneath it to hold its `tls.Config`, so it sits at the bottom of any wrapper chain (a typical host wires `ensure-loaded → budget → pin → dial`).
 
 ## Related Specs
 
-- c0wrk [ADR-054](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/054-per-provider-tls-pinning.md) - the decision record (two-state pin, proxy-wins, SPKI form)
 - [proxy.md](proxy.md) - the proxy transport and the `BypassMatcher` both resolvers share
 - [llmbudget.md](llmbudget.md) - the request-budget transport layered on top of the pin
 - [llm-providers.md](llm-providers.md) - the provider surface the pin serves

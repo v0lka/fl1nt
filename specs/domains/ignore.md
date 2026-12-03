@@ -1,7 +1,5 @@
 # Ignore Resolver
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Role
 
 Multi-root `.gitignore`/`.aiignore` resolution: each root is walked once to collect and compile every nested ignore file into doublestar globs, and ignore queries are answered by whichever root contains the path. A pure algorithmic building block — hidden-dotfile and binary-file filtering stay caller-side concerns layered on top.

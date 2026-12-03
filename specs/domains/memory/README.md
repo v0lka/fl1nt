@@ -1,10 +1,8 @@
 # Memory
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Purpose
 
-Manages the agent's working memory during execution: a managed representation of the LLM context window, three pluggable compaction strategies, selective tool-output pruning, and regular history mutation that reduces the O(n²) replay cost of long conversations. Each [Conductor](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md) run and each [subagent](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/subagents.md) gets its own isolated `ContextManager`.
+Manages the agent's working memory during execution: a managed representation of the LLM context window, three pluggable compaction strategies, selective tool-output pruning, and regular history mutation that reduces the O(n²) replay cost of long conversations. Each Conductor run and each subagent gets its own isolated `ContextManager`.
 
 ## Key Files
 
@@ -123,7 +121,4 @@ When `InjectionDefenseEnabled` is `true`, tool outputs from untrusted sources (f
 ## Related Specs
 
 - [compaction.md](compaction.md) — strategy details, pruning, history mutation
-- [blackboard.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/memory/blackboard.md) — inter-step shared state
-- [../orchestration/executor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/executor.md) — the executor drives threshold-gated compaction each iteration
-- [../orchestration/conductor.md](https://github.com/v0lka/sp4rk/blob/main/specs/domains/orchestration/conductor.md) — wires the ContextManager per run; `CompactOnStart` forces one compaction pass before the first LLM call
 - [../prompt-building.md](../prompt-building.md) — `CacheBreakMarker` and provider-level prompt caching

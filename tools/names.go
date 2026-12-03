@@ -1,7 +1,7 @@
 package tools
 
-// Tool name constants for built-in tools. These mirror the names used by the
-// engine's builtins registration (sp4rk tools/builtins) and are consumed by
+// Tool name constants for built-in tools. These are the names registered by
+// the builtins package and are consumed by
 // the executor for tool-specific behavior (truncation hints, caching, etc.).
 const (
 	ToolReadFile  = "read_file"

@@ -1,7 +1,5 @@
 # Append-Safe Log Codecs
 
-> **Provenance**: transferred from the sp4rk spec set (fl1nt extraction, release window №1 — c0wrk [ADR-140](https://github.com/v0lka/c0wrk/blob/main/specs/decisions/140-fl1nt-extraction.md)); the sp4rk original is retained in the sp4rk repository as historical origin. Package paths and consumer references were rewritten to the fl1nt layout; behavior is unchanged (code and tests moved verbatim).
-
 ## Role
 
 Append-safe compression codecs for rotation-style logs: `OpenAppend` returns an `io.WriteCloser` whose every completed `Write` is a decodable prefix of the file — visible to any concurrent reader and recoverable after a crash-before-Close — while appending onto an existing gzip/zstd stream as a valid multi-member / multi-frame continuation.
@@ -55,5 +53,3 @@ Open failures leave the file untouched; a magic conflict closes the descriptor a
 ## Related Specs
 
 - [safeio.md](safeio.md) - the link-safe, non-blocking opens and the regularity guard every appendcodec open goes through
-- [ADR-010: appendcodec gzip/zstd, xz rejected](https://github.com/v0lka/sp4rk/blob/main/specs/decisions/010-appendcodec-gzip-zstd-xz-rejected.md) - the decision record behind the codec set (xz has no usable Flush)
-- [Architecture Layers](https://github.com/v0lka/sp4rk/blob/main/specs/architecture/layers.md) - appendcodec is a leaf utility package (stdlib, klauspost/compress, safeio); the import rule keeps it free of upward dependencies

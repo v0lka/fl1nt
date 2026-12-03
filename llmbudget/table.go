@@ -4,7 +4,7 @@
 // in-memory). The estimator prices clamp(est_in·r_in + out_reserve·r_out,
 // floor, ceiling) with a degradation ladder for degenerate fits, and
 // Transport arms the result as a context deadline, escalating ×2 on its own
-// expiry. Design record: c0wrk ADR-071 ("adaptive LLM request budgets").
+// expiry. Design record: specs/decisions/004-adaptive-llm-request-budgets.md.
 package llmbudget
 
 import (
@@ -63,7 +63,7 @@ func NewBudgetTable() *BudgetTable {
 	return &BudgetTable{models: make(map[string]*modelRecord)}
 }
 
-// Ingest records one timed sample (ADR-071 D1), ignoring non-positive
+// Ingest records one timed sample (ADR-004 D1), ignoring non-positive
 // durations and empty models; zero-output samples are KEPT (prefill evidence).
 // A successful ingest clears the escalation latch: the request completed.
 func (t *BudgetTable) Ingest(model string, in, out int, duration time.Duration) {
@@ -84,7 +84,7 @@ func (t *BudgetTable) Ingest(model string, in, out int, duration time.Duration) 
 }
 
 // Escalate latches a ×2 escalation for the model's next trained budget
-// (ADR-071 D9); expiries compound to MaxEscalationFactor, and the latch
+// (ADR-004 D9); expiries compound to MaxEscalationFactor, and the latch
 // clears on the model's next successful ingest.
 func (t *BudgetTable) Escalate(model string) {
 	if model == "" {

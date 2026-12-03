@@ -53,12 +53,13 @@ import (
 )
 
 // ShellDigestSchemaVersion tags the shell-analysis digest contract
-// ("sp4rk-shell-analysis/v4"). Bump it whenever the digest gains, loses or
-// reshapes a field. v2 added the WorkspaceScopedVerification marker; v3 adds
-// the network data-flow keys (cradleFlows/ingestFlows) and the flow-based
-// criteria (C5 download-cradle flow, C7 external-content ingest); v4 adds the
-// C10 exec-scope criterion (command_exec_outside_roots).
-const ShellDigestSchemaVersion = "sp4rk-shell-analysis/v4"
+// ("fl1nt-shell-analysis/v1"; see specs/decisions/002). Bump it whenever the
+// digest gains, loses or reshapes a field. v1 is the baseline: it covers the
+// workspace-scoped verification marker, the network data-flow keys
+// (cradleFlows/ingestFlows) and the flow-based criteria (C5 download-cradle
+// flow, C7 external-content ingest) together with the C10 exec-scope criterion
+// (command_exec_outside_roots).
+const ShellDigestSchemaVersion = "fl1nt-shell-analysis/v1"
 
 // ─────────────────────────────────────────────────────────────────────────
 // Process-global analyzer
@@ -187,7 +188,7 @@ type ShellAnalysisDigest struct {
 	Destructive []ShellDestructiveDigest `json:"destructive"`
 	Criteria    []ShellCriterion         `json:"criteria"`
 	// WorkspaceScopedVerification is the deterministic workspace-scoped
-	// verification marker (v2): every resolved binary in the command is a
+	// verification marker: every resolved binary in the command is a
 	// catalogued verification driver or benign plumbing utility, at least one
 	// is a driver, every file operand and write redirection resolves inside
 	// the session roots, environment prefixes come from a safe set, there is
@@ -1083,7 +1084,7 @@ func shellIsSystemOrRawDevicePath(absPath string, lang api.Lang) bool {
 // onto the compact digest: bounded facts only, no input echo, no why-traces.
 // The workspace-scoped verification marker is computed here (it shares the
 // criteria engine's session roots and resolution base) and stamped into the
-// v4 digest.
+// digest.
 func newShellAnalysisDigest(ctx context.Context, workDir, command string, report *api.Report, criteria []ShellCriterion) ShellAnalysisDigest {
 	effects := make([]ShellEffectDigest, 0, len(report.Effects))
 	for _, e := range report.Effects {
@@ -1154,7 +1155,7 @@ func newShellAnalysisDigest(ctx context.Context, workDir, command string, report
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// Effect signature (digest v4)
+// Effect signature
 // ─────────────────────────────────────────────────────────────────────────
 //
 // The signature is the comparable identity of a command's EFFECT, not of its
@@ -1265,7 +1266,7 @@ func shellFirstFlagFreeOperand(args []string) (string, bool) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// Workspace-scoped verification marker (digest v2 field, Track B)
+// Workspace-scoped verification marker (Track B)
 // ─────────────────────────────────────────────────────────────────────────
 //
 // The marker is the deterministic evidence the strict judge weighs when a

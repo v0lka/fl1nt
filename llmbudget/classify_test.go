@@ -54,7 +54,7 @@ func TestParseClass(t *testing.T) {
 }
 
 func TestClassFloorsAndCeilings(t *testing.T) {
-	// ADR-071 D8: floors 120/300/600, ceilings 600/1800/1800, exported so
+	// ADR-004 D8: floors 120/300/600, ceilings 600/1800/1800, exported so
 	// backend/config can validate the same figures.
 	floors := map[Class]time.Duration{
 		ClassRemote:   FloorRemote,
