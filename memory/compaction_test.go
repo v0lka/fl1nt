@@ -792,7 +792,7 @@ func TestCompact_UntrustedObservationsWrappedInFrozenPrefix(t *testing.T) {
 // TestSummarizationStrategy_UntrustedObsWrappedForSummarizer verifies that
 // untrusted observations are wrapped in the <untrusted-content> boundary before
 // being fed to the summarizer LLM (an LLM context). Without the fix, the raw
-// observation entered the summarizer unwrapped, mirroring the reflector bypass.
+// observation entered the summarizer unwrapped, mirroring the earlier consumer-side bypass.
 func TestSummarizationStrategy_UntrustedObsWrappedForSummarizer(t *testing.T) {
 	var allCaptured strings.Builder
 	summarizer := func(_ context.Context, text string) (string, error) {

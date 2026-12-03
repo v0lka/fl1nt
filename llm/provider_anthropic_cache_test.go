@@ -63,7 +63,7 @@ func TestAnthropicProvider_CacheBreakpoints(t *testing.T) {
 		Model:     "claude-3-haiku-20240307",
 		MaxTokens: 8192,
 		Messages: []Message{
-			// The planner's CacheBreakMarker split: stable prefix, dynamic suffix.
+			// A caller's CacheBreakMarker split: stable prefix, dynamic suffix.
 			{Role: "system", Content: "You are a coding agent. (stable)"},
 			{Role: "system", Content: "Current task: refactor auth. (dynamic)"},
 			{Role: "user", Content: "list files"},

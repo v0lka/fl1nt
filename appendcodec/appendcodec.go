@@ -14,8 +14,8 @@
 // of the existing stream (gzip multi-member / zstd multi-frame). The codecs
 // are deliberately limited to gzip and zstd: xz was rejected because
 // github.com/ulikunitz/xz has no usable Flush on its write path and
-// therefore cannot honour the append contract (see ADR-010 in
-// specs/decisions/).
+// therefore cannot honour the append contract (documented in
+// specs/domains/appendcodec.md).
 //
 // Every open goes through safeio: DetectMagic refuses to traverse a symlink
 // at the final path component (ELOOP, on every platform), refuses non-regular

@@ -47,8 +47,8 @@ type HistoryMutation struct {
 	// (pure bookkeeping, no information loss). Also matches the legacy
 	// set_step_status name for old session history.
 	EvictStepStatus bool
-	// DedupRepeatedReads replaces duplicate file-read results (same path +
-	// mtime) with a reference to the earlier result's cache hash.
+	// DedupRepeatedReads replaces duplicate file-read results (same tool name +
+	// path + mtime + size) with a reference to the earlier result's cache hash.
 	DedupRepeatedReads bool
 	// CohortSize quantizes the boundary advance of age-based eviction (and
 	// of the pruning KeepLastN window, which shares this knob) into
@@ -121,7 +121,7 @@ type ContextWindow struct {
 
 	// priorConversation holds messages from previous exchanges (prior
 	// user/assistant turns) that should appear in the prompt before the
-	// current task content. This lets a top-level agent (e.g. the Conductor)
+	// current task content. This lets a top-level agent
 	// see the dialogue context leading up to the current message — without
 	// it, a follow-up like "implement variant a" has no referent.
 	priorConversation []llm.Message
@@ -336,7 +336,7 @@ const toolOverheadMaxReservePercent = 80
 // window as full. Negative input clears a previous reserve.
 //
 // The executor calls this at the start of every Run (including resumed runs
-// and per-step conductor runs), so the store is atomic — concurrent fill
+// and per-step agent runs), so the store is atomic — concurrent fill
 // readers on other goroutines never race the write.
 func (cw *ContextWindow) SetToolOverhead(tokens int) {
 	if tokens < 0 {
@@ -428,10 +428,10 @@ func (cw *ContextWindow) Tracker() *llm.ContextTokenTracker {
 
 // ContextTracker returns the underlying ContextTokenTracker. It is the same
 // accessor as [ContextWindow.Tracker] under the name required by the
-// orchestration package's TrackerProvider capability interface, so
-// *ContextWindow satisfies it and the Conductor can wire API-reported token
-// usage from the LLM caller back into this window's fill accounting. (The
-// method set is matched structurally — memory does not import orchestration.)
+// consumer's tracker-provider capability interface, so *ContextWindow
+// satisfies it and the host can wire API-reported token usage from the LLM
+// caller back into this window's fill accounting. (The method set is matched
+// structurally — memory does not import the consumer package.)
 func (cw *ContextWindow) ContextTracker() *llm.ContextTokenTracker {
 	return cw.tracker
 }

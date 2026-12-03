@@ -72,11 +72,14 @@ func (t *ReadSkillResourceTool) Execute(ctx context.Context, input json.RawMessa
 		return tools.ParseInputError(err)
 	}
 
+	// Missing required parameters are argument-contract rejections, so they
+	// carry the typed invalid_call class (tools.InvalidCallResult) rather than
+	// the unspecified zero class: the model must fix the call, not retry it.
 	if parsed.Skill == "" {
-		return tools.ErrorResult("skill name is required"), nil
+		return tools.InvalidCallResult("skill name is required"), nil
 	}
 	if parsed.Path == "" {
-		return tools.ErrorResult("resource path is required"), nil
+		return tools.InvalidCallResult("resource path is required"), nil
 	}
 
 	// Resolve the skill's directory path via the manager

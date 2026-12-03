@@ -84,3 +84,7 @@ The marker is evidence only: it never suppresses a criterion. A shape that still
 - [domains/tool-system/builtins.md](../domains/tool-system/builtins.md) — the shell-exec tools, the judge criteria table and the reason-code catalogue
 - [contracts/tools.md](../contracts/tools.md) — `JudgeReasonCode`, `StrictJudgeRequest.AnalysisContext`, and the "published codes are never renamed" rule
 - [domains/security.md](../domains/security.md) — the untrusted-content boundary the digest is wrapped in
+
+## Historical Note
+
+*2026-12-03.* The judge surface named in `Related` above is no longer in this repository. `StrictJudgeRequest` and its `AnalysisContext` field do not exist here. The digest's current path is: `tools.AnalyzeShellCommandForJudge` (or `tools.AnalyzeShellCommandForJudgeWithDialect`) produces a `tools.ShellAnalysis`; `tools.WithShellAnalysis` attaches it to the request context; `tools.ShellAnalysisFrom` reads it back; and `tools.ShellJudgeOutcome(ctx, toolName)` turns it into the deterministic `tools.JudgeOutcome` (failing closed with `ReasonCodeCommandAnalysisUnavailable` when the attachment carries an error). The LLM-powered advisory/strict judges themselves are not part of this module — only their prompt templates remain, as the exported strings `JudgeSystem`, `JudgeStrictSystem` and `StepLimitSystem` in `tools/judgeprompts`. The digest, its schema tag, its criteria and its signature are unchanged by that move.

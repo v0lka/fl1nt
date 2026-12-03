@@ -53,8 +53,8 @@ func NewCompactionStrategy(name string, cfg CompactionConfig, deps CompactionDep
 	// entire step history: keepFirst=0 && keepLast=0 would drop every step on
 	// the first compaction (the early-return guard is only hit when
 	// len(steps) <= 0). Defaulting here mirrors the behaviour already applied
-	// for summarization and hierarchical, and matches the Framework's own
-	// production default. The Conductor falls back to "sliding_window" when no
+	// for summarization and hierarchical, and matches the package's own
+	// production default. A composing host falls back to "sliding_window" when no
 	// strategy is specified, so these defaults are the common path.
 	keepFirst := cfg.SlidingWindow.KeepFirst
 	if keepFirst <= 0 {
@@ -73,7 +73,7 @@ func NewCompactionStrategy(name string, cfg CompactionConfig, deps CompactionDep
 		// replace every summarized step with a bare placeholder that carries
 		// none of its thought/action/observation, and ContextWindow.Compact
 		// would then freeze that loss over the whole step history. Fall back
-		// to the sliding window instead — matching the framework's own
+		// to the sliding window instead — matching the package's own
 		// "summarization requires LLM caller; nil = sliding only" intent and
 		// CompactConversationHistory's fail-closed contract for the same
 		// configuration.

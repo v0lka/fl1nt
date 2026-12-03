@@ -29,7 +29,9 @@ type HierarchicalStrategy struct {
 	noSummarizerWarn    sync.Once
 }
 
-// SetLogger sets the logger for the strategy. If nil, slog.Default() is used.
+// SetLogger sets the logger for strategy diagnostics. If nil (or never
+// called), a discard logger (slog.DiscardHandler) is used and diagnostics are
+// dropped.
 func (h *HierarchicalStrategy) SetLogger(l *slog.Logger) { h.logger = l }
 
 func (h *HierarchicalStrategy) log() *slog.Logger {
@@ -234,7 +236,7 @@ func (h *HierarchicalStrategy) buildBlockText(steps []Step, zoneName string) str
 			}
 			// Honor the untrusted-content boundary: the summarizer is an LLM
 			// context, so untrusted observations must be wrapped before they
-			// enter it (mirrors the reflector + ContextWindow defense).
+			// enter it (mirrors the ContextWindow defense).
 			if step.IsUntrusted {
 				obs = security.WrapUntrustedContent(obs, step.Action.Name, nil)
 			}

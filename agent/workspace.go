@@ -12,8 +12,8 @@ import (
 // StepOutputStore provides read access to completed step outputs.
 // Implementations must be safe for concurrent use.
 // This interface lives in the agent package to avoid a cyclic import between
-// the tools and orchestration packages; the concrete adapter wraps the
-// orchestration blackboard.
+// the tools and higher-level packages; the concrete adapter wraps the
+// host's blackboard.
 type StepOutputStore interface {
 	// GetStepOutput returns the full output of a completed step.
 	// Returns ("", false) if the step has no output or does not exist.
@@ -49,7 +49,7 @@ func StepOutputStoreFromContext(ctx context.Context) StepOutputStore {
 // ---------------------------------------------------------------------------
 
 // FactStore provides keyword-tagged fact storage for inter-step communication.
-// This is a minimal interface to avoid circular imports with orchestration.
+// This is a minimal interface to avoid circular imports with the consuming package.
 type FactStore interface {
 	StoreFact(keywords []string, content, author string)
 	SearchFacts(keywords []string) []FactEntry
@@ -81,7 +81,7 @@ func FactStoreFromContext(ctx context.Context) FactStore {
 
 // AttachmentStore provides read-only access to user-attached files that have
 // been converted to markdown. This is a minimal interface to avoid circular
-// imports with orchestration.
+// imports with the consuming package.
 type AttachmentStore interface {
 	GetAttachments() []AttachmentEntry
 	GetAttachment(id string) (AttachmentEntry, bool)

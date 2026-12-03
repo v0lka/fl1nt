@@ -2,14 +2,13 @@
 
 ## Purpose
 
-A fluent API for constructing prompts with first-class support for splitting stable (cacheable) and dynamic content so providers can apply prompt caching. Also provides family-aware sampling defaults. Host `SystemPromptFactory` implementations use these builders to assemble the prompts passed to the Conductor.
+A fluent API for constructing prompts with first-class support for splitting stable (cacheable) and dynamic content so providers can apply prompt caching. Also provides family-aware sampling defaults. Consumer system-prompt factories use these builders to assemble the prompts they pass to an engine.
 
 ## Key Files
 
-- `github.com/v0lka/fl1nt/prompt` — `Builder`, `NewBuilder`, `Core`/`Replace`/`ReplaceData`/`CacheBreak`/`Build`/`BuildParts`
-- `github.com/v0lka/fl1nt/prompt` — `SystemPromptBuilder`, `NewSystemPromptBuilder`, `Dynamic`, `CacheBreakMarker`, `SplitCacheBreak`
-- `github.com/v0lka/fl1nt/prompt` — `SamplingConfig`, `DefaultSampling`
-- `github.com/v0lka/fl1nt/memory` — `ContextWindow.BuildPrompt` (splits on `CacheBreakMarker`)
+- `prompt/builder.go` — `Builder`, `NewBuilder`, `Core`/`Replace`/`ReplaceData`/`CacheBreak`/`Build`/`BuildParts`, `SystemPromptBuilder`, `NewSystemPromptBuilder`, `Dynamic`, `CacheBreakMarker`, `SplitCacheBreak`
+- `prompt/sampling.go` — `SamplingConfig`, `DefaultSampling`
+- `memory/context.go` — `ContextWindow.BuildPrompt` (splits on `CacheBreakMarker`)
 
 ## Core Types
 
@@ -30,7 +29,7 @@ type SamplingConfig struct {
 ## Flow
 
 ```
-SystemPromptFactory(ctx, stepDescription, modelMeta)
+consumer system-prompt factory(ctx, stepDescription, modelMeta)
   │
   ├─ NewSystemPromptBuilder()
   │     ├─ Core(stable sections)…          // cacheable prefix
@@ -84,7 +83,7 @@ When a system prompt contains a `CacheBreakMarker`, downstream consumers split i
 
 - Trusted substitutions run iteratively (up to 5 passes); untrusted substitutions run once and never expand placeholders inside the value.
 - `Build()` with a `CacheBreak` embeds `CacheBreakMarker` between stable and dynamic parts whenever both parts are non-empty (an empty dynamic part yields the bare stable part).
-- `SplitCacheBreak` omits empty parts (returns one part when no marker, two when present).
+- `SplitCacheBreak` splits on `CacheBreakMarker`, trims every part and omits empty ones, so the result length is `0` (an empty or whitespace-only prompt → `nil`), `1` (no marker, or one side empty), `2` (one marker with both sides non-empty) or more (a marker repeated); it never returns empty strings.
 - `DefaultSampling` returns `nil` fields (no override) for families with provider-managed defaults, and the Router applies the preset only to executor/default purposes.
 
 ## Configuration

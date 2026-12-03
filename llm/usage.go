@@ -96,7 +96,7 @@ func (t *UsageTracker) Totals() (inputTokens, outputTokens int) {
 // TrackerInjector is implemented by callers that can bind a per-context
 // [ContextTokenTracker]: calling WithContextTracker yields a derived caller
 // whose Call corrects the given tracker with each response's authoritative
-// input-token usage. The orchestration layer type-asserts its LLM caller
+// input-token usage. A consuming layer type-asserts its LLM caller
 // against this interface to wire API-reported usage into a step's context
 // window. (llm cannot import agent, so the interface is expressed in terms of
 // [Caller]; llm.Caller and agent.LLMCaller have identical method sets, which
@@ -154,7 +154,7 @@ func (tc *TrackingCaller) Call(ctx context.Context, req ChatRequest) (*ChatRespo
 //
 // The return type is the package's Caller interface (not *TrackingCaller) so
 // TrackingCaller satisfies TrackerInjector: Go requires exact return-type
-// matches for interface satisfaction, and orchestration's conductor wires the
+// matches for interface satisfaction, and the consumer wires the
 // tracker through that interface.
 func (tc *TrackingCaller) WithContextTracker(t *ContextTokenTracker) Caller {
 	return &TrackingCaller{

@@ -9,14 +9,15 @@ A standalone Go library of **low-level primitives for LLM and agent loops** and 
 
 ## Mission
 
-- **LLM / agent-loop primitives** — the small, well-tested building blocks agent loops keep re-inventing: response parsing and structured-output extraction, token and string math, prompt assembly helpers. Anything that knows about *models as text*, never about providers, registries or orchestration.
+- **LLM / agent-loop primitives** — the small, well-tested building blocks agent loops keep re-inventing: the shared agent-loop vocabulary, provider clients with a router and model registry, structured-output extraction and schema sanitising, token and string math, and prompt assembly helpers.
+- **Tool-system primitives** — a tool registry with its policy, validation and execution pipeline; built-in tools (filesystem, search, web, shell, batch); an MCP gateway; web-search backends; and the embedded judge prompt templates.
 - **Security primitives** — the fail-closed algorithms agent tooling stands on: path containment and resolution, symlink-refusing hardened I/O, bounded reads, process containment, untrusted-content wrapping.
 
-Nothing in fl1nt knows it is being used by an agent. If a package needs a router, a tool registry, a session, or a provider client, it is engine material and belongs in an engine, not here.
+fl1nt knows about providers, models and tool registries; it does not know about **consumers**. Its packages are layered bottom-up — the import map lives in [specs/INDEX.md](specs/INDEX.md) — so a primitive may depend on the primitives below it, but no package may depend on an application, engine or host module. A router loop over a session, host configuration, or a specific downstream product is engine material and belongs in an engine, not here.
 
 ## Status
 
-The primitive set is in place: the agent-loop types, LLM providers, tools (registry, builtins, MCP gateway, websearch), memory/compaction, oneshot, skills, agents, prompt building, and the leaf libraries (`pathutil`, `safeio`, `strutil`, `sysproc`, `appendcodec`, `ignore`, `security`, `prompt`), followed by the transport primitives (`llmbudget`, `llmtls`, `proxy`). Packages arrived through reviewed migration **waves**, each moving code and tests together with the combined suite kept green through every step; the canonical specs for every primitive domain live in [specs/](specs/).
+The primitive set is in place: the agent-loop types (`agent`), LLM providers with a router and model registry (`llm`), the tool system (`tools`, `tools/builtins`, `tools/builtins/websearch`, `tools/mcp`, and the embedded judge prompt templates in `tools/judgeprompts`), memory/compaction, oneshot, skills, agents, prompt building, and the low-level libraries (`pathutil`, `safeio`, `strutil`, `sysproc`, `appendcodec`, `ignore`, `security`, `prompt`), followed by the transport and budget primitives (`llmbudget`, `llmtls`, `proxy`). Packages arrived through reviewed migration **waves**, each moving code and tests together with the combined suite kept green through every step; the canonical specs for every primitive domain live in [specs/](specs/).
 
 Two standing criteria gate every change:
 
@@ -28,8 +29,8 @@ Two standing criteria gate every change:
 - Go `1.27.4` (see `go.mod`). The `go` directive and the `go-version` pins in `.github/workflows/ci.yml` must stay in lockstep.
 - `make build` — build every package
 - `make test` — run the test suite
-- `make lint` — golangci-lint (config in `.golangci.yml`, v2 schema)
-- CI (`.github/workflows/ci.yml`) runs lint + test + build on linux, macOS and Windows
+- `make lint` — golangci-lint (config in `.golangci.yml`, v2 schema; runs the enabled linters, `govet` among them, plus the `gofmt` formatter)
+- CI (`.github/workflows/ci.yml`) runs lint + test + build on Linux, macOS and Windows with the pinned Go toolchain and a pinned `golangci-lint`
 
 Code agent guidance lives in [AGENTS.md](AGENTS.md). Formal specifications live in [specs/](specs/) — start at [specs/INDEX.md](specs/INDEX.md). The security policy lives in [SECURITY.md](SECURITY.md).
 

@@ -4,8 +4,8 @@
 // context plumbing (step outputs, fact memory, tool-call bindings), the
 // finish tool, and the pause/timeout sentinels hosts check with errors.Is.
 //
-// The executor loop itself — the ReAct iteration, subagent parallelism,
-// router and reflector — is engine material and lives in the executor that
+// The loop itself — the ReAct iteration, subagent parallelism, routing
+// and reflection — is engine material and lives in the consumer that
 // consumes these types. fl1nt/agent deliberately knows nothing about the
 // loop's control flow: everything here is the stable vocabulary the engine
 // and hosts share.

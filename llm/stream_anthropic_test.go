@@ -78,7 +78,7 @@ func TestAnthropicProvider_ChatCompletionStream(t *testing.T) {
 // TestAnthropicProvider_ChatCompletionStream_ReasoningDeltas verifies that
 // thinking deltas (extended thinking) are forwarded as Reasoning deltas and the
 // assembled response carries the thinking block — the streaming counterpart of
-// the synchronous path's reasoning parity line (ADR-009).
+// the synchronous path's reasoning parity line .
 func TestAnthropicProvider_ChatCompletionStream_ReasoningDeltas(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -189,7 +189,7 @@ func TestAnthropicProvider_ChatCompletionStream_SinkErrorAborts(t *testing.T) {
 // TestAnthropicProvider_ChatCompletionStream_LiveDelivery verifies that deltas
 // reach the sink while the response is still open: the capturing transport must
 // tee the SSE body through instead of buffering it, so a live-typing host sees
-// the first chunk before the endpoint has finished generating (ADR-009).
+// the first chunk before the endpoint has finished generating .
 func TestAnthropicProvider_ChatCompletionStream_LiveDelivery(t *testing.T) {
 	firstDelta := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

@@ -12,7 +12,7 @@ import (
 	"github.com/v0lka/fl1nt/security"
 )
 
-// The per-protocol tool-image matrix (ADR-015 follow-up): a tool result may
+// The per-protocol tool-image matrix : a tool result may
 // carry images (ToolResult.Images → Message.ContentBlocks). Every protocol
 // renders them differently:
 //

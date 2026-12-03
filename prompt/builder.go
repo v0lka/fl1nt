@@ -215,7 +215,7 @@ func joinSections(sections []section) string {
 }
 
 // SystemPromptBuilder wraps Builder for constructing system prompts with
-// cache-break support. It is intended for use by orchestrator SystemPromptFactory
+// cache-break support. It is intended for use by a consumer's SystemPromptFactory
 // implementations to build stable (cacheable) + dynamic prompt parts.
 type SystemPromptBuilder struct {
 	b *Builder

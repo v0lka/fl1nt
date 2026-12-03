@@ -6,10 +6,10 @@ Cross-platform child-process containment helpers: console-window suppression on 
 
 ## Key Files
 
-- `github.com/v0lka/fl1nt/sysproc/doc.go` - package contract: the console-flash problem, the orphaned-grandchild problem, and the assign-after-Start model
-- `github.com/v0lka/fl1nt/sysproc/sysproc_unix.go` - non-Windows builds: `HideConsole` no-op, `SetProcessGroup` (`Setpgid`), `KillTree` (process-group `SIGKILL`), `AssignKillOnCloseJob` no-op
-- `github.com/v0lka/fl1nt/sysproc/sysproc_windows.go` - Windows builds: `HideConsole` (`CREATE_NO_WINDOW`), `SetProcessGroup` no-op, `KillTree` (bounded `taskkill /T /F`)
-- `github.com/v0lka/fl1nt/sysproc/job_windows.go` - `AssignKillOnCloseJob` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` via `golang.org/x/sys/windows`) and `ErrProcessNotStarted`
+- `sysproc/doc.go` - package contract: the console-flash problem, the orphaned-grandchild problem, and the assign-after-Start model
+- `sysproc/sysproc_unix.go` - non-Windows builds: `HideConsole` no-op, `SetProcessGroup` (`Setpgid`), `KillTree` (process-group `SIGKILL`), `AssignKillOnCloseJob` no-op
+- `sysproc/sysproc_windows.go` - Windows builds: `HideConsole` (`CREATE_NO_WINDOW`), `SetProcessGroup` no-op, `KillTree` (bounded `taskkill /T /F`)
+- `sysproc/job_windows.go` - `AssignKillOnCloseJob` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` via `golang.org/x/sys/windows`) and `ErrProcessNotStarted`
 
 ## Behavior
 
@@ -31,7 +31,7 @@ Cross-platform child-process containment helpers: console-window suppression on 
 
 - Every function is callable on every platform without build tags: the no-op builds exist precisely so callers apply containment unconditionally.
 - `HideConsole` and `AssignKillOnCloseJob` never mutate an already-started process's creation attributes — they configure before `Start` or attach after it, never both.
-- The Job Object's `BREAKAWAY_OK` limit is intentionally absent: member processes' descendants inherit job membership.
+- The Job Object's `JOB_OBJECT_LIMIT_BREAKAWAY_OK` limit is intentionally absent: member processes' descendants inherit job membership.
 - The returned cleanup is idempotent and concurrency-safe: the job handle closes exactly once, and error paths never leak it.
 - `HideConsole` itself is stdlib-only; the Job-Object helper's `golang.org/x/sys/windows` dependency stays confined to `//go:build windows` files, keeping the non-Windows build free of it.
 

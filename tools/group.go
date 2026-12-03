@@ -30,7 +30,7 @@ const (
 	// outbound-mutating tools (custom tools, future builtins) get a truthful
 	// tag instead of degrading into a less-accurate one.
 	GroupRemoteWrite ToolGroup = "remote_write"
-	// GroupSystem marks orchestration/state tools with no direct filesystem
+	// GroupSystem marks system/state tools with no direct filesystem
 	// or network side effect of their own (fact memory, checklist, step
 	// outputs, tool-result cache, attachments, vector search, batch, finish,
 	// skill resources).

@@ -21,8 +21,8 @@ import (
 // and SubAgentLaunch gained a model argument, becoming
 // SubAgentLaunch(stepID, description, model string) — model is the host-rendered,
 // display-only model identity carried verbatim into the event ("" when none); it
-// does NOT pin the model (pinning is the caller's concern, ADR-012).
-// All implementations of Events (and orchestration.Events, which embeds it)
+// does NOT pin the model (pinning is the caller's concern).
+// All implementations of Events (and any consumer-side interface that embeds it)
 // MUST implement these methods or fail to compile. A no-op stub is provided by
 // NoopEvents for struct embedding convenience.
 type Events interface {

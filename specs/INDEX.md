@@ -36,15 +36,23 @@
 ## Package Layout (import direction flows downward, never the reverse)
 
 ```
-tool-system        → agent, llm, oneshot, pathutil, security, strutil, sysproc
-                      (tools, tools/builtins, tools/builtins/websearch, tools/mcp,
-                       tools/judgeprompts)
-llm                → strutil
-memory             → agent, llm, prompt, security, strutil
-oneshot            → llm
-llmbudget, llmtls, proxy → stdlib / parameters only
-prompt, skills, agents, ignore, safeio, appendcodec, security,
-pathutil, strutil, sysproc, agent → leaf packages (siblings only)
+tools/mcp                  → llm, sysproc, tools, tools/builtins
+tools/builtins/websearch   → tools, tools/builtins
+tools/builtins             → agent, llm, pathutil, safeio, strutil, sysproc, tools
+tools                      → llm, memory, pathutil, sysproc
+skills                     → tools, pathutil, safeio
+agent                      → llm, memory, tools
+memory                     → llm, prompt, security, strutil
+oneshot                    → llm
+llm                        → security, strutil
+proxy, appendcodec, agents → safeio
+ignore                     → pathutil, safeio
+safeio                     → pathutil
+pathutil, strutil, sysproc, prompt, security, llmbudget, llmtls,
+tools/judgeprompts         → stdlib (sysproc's Windows build adds the pinned
+                             `golang.org/x/sys` shim) / parameters only (leaf
+                             packages)
+fl1nt (root: doc.go only)  → no imports (module-root package documentation)
 ```
 
 Leaf rule: no package here may depend on an engine concept (router loop, session, host application); that material belongs to a consumer. Every package stays free of imports from an application, engine or host module; third-party dependencies are pinned and reviewed, and the dependency floor is enforced by CI (see [decision 001](decisions/001-consumer-agnostic-boundary.md)).

@@ -3,7 +3,7 @@ package agent
 import "sort"
 
 // defaultToolCallTimeoutExemptTools names the built-in tools exempt from the
-// per-tool-call ceiling. They are the reserved GroupSystem orchestration tools
+// per-tool-call ceiling. They are the reserved GroupSystem system tools
 // whose Execute blocks by design — on a human (an ask_user prompt, a plan or
 // goal awaiting approval) or on sub-work (a blocking delegate running its
 // subagents, a synchronously executed plan, a wait tool parked on the

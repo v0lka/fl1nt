@@ -6,7 +6,7 @@ Builds the proxy-aware outbound transport every host HTTP client can share: prox
 
 ## Key Files
 
-- `proxy/proxy.go` - the entire exported surface: `Config`, `BuildTransport`/`BuildClient`, `BypassMatcher`, `SetEnvVars`/`ClearEnvVars`, `MaskURL`
+- `proxy/proxy.go` - the entire exported surface: `Config`, `BuildTransport`/`BuildClient`, `BypassMatcher`/`NewBypassMatcher` (with `BypassMatcher.Matches` and `BypassMatcher.Assign`, which sets or replaces the bypass list on an existing matcher), `SetEnvVars`/`ClearEnvVars`, `MaskURL`
 
 ## Core Types
 
@@ -22,8 +22,10 @@ type Config struct {
 
 // The single authority on bypass semantics, shared by the proxy transport and
 // the TLS resolvers so the two can never diverge. The zero value matches
-// nothing.
+// nothing; build one with NewBypassMatcher or the zero value plus Assign.
 type BypassMatcher struct{ /* exact hosts + "*.suffix" entries */ }
+
+func NewBypassMatcher(bypassList []string) BypassMatcher
 ```
 
 ## Flow
@@ -33,9 +35,12 @@ host config → proxy.Config
   → BuildTransport: (nil, nil) when disabled or URL empty (every consumer
     treats nil as "dial directly")
   → transport: Proxy = bypass ? direct : proxyURL
-               TLSClientConfig.RootCAs = system ∪ TLSCertDir, MinVersion TLS 1.2
-  → BuildClient(transport, timeout) → shared by every host consumer
-     (LLM router, built-in tool HTTP, model metadata, MCP transports, …)
+               TLSClientConfig (only when TLSCertDir is set):
+                 RootCAs = system ∪ TLSCertDir files, MinVersion TLS 1.2;
+                 nil TLS config otherwise (the system pool stays in force)
+  → BuildClient(cfg, timeout, logger) builds its own transport and client, or
+     returns (nil, nil) when disabled — the client a host's outbound consumers
+     share (LLM router, built-in tool HTTP, model metadata, MCP transports, …)
 ```
 
 - A configured URL is normalized (missing scheme becomes `http`), restricted to `http`/`https`/`socks5`, and required to carry a host. Parse failures surface only the underlying reason, never the raw URL, so a proxy password cannot leak into logs or RPC errors.
@@ -46,21 +51,21 @@ host config → proxy.Config
 ## Invariants
 
 - `BuildTransport` returns `(nil, nil)` for a disabled section or empty URL — nil transport means dial directly, never error.
-- Bypass semantics have exactly one implementation (`BypassMatcher`); the TLS pin resolvers consume the same matcher so a bypassed host both dials direct and re-arms its pin.
+- Bypass semantics have exactly one implementation (`BypassMatcher`); the host computes the bypass verdict with it and hands the TLS pin resolvers a `DialPolicy{ProxyActive, TargetBypassed}`, so a bypassed host both dials direct and re-arms its pin.
 - Errors never echo the raw proxy URL.
-- `SetGlobalEnv`/`ClearEnvVars` are symmetric: when enabled, `HTTP_PROXY`/`HTTPS_PROXY` (both cases) carry the URL with the userinfo **stripped**, `NO_PROXY`/`no_proxy` the bypass list, `SSL_CERT_DIR` the CA directory; disabling clears the whole set so a stopped proxy does not keep routing child processes.
+- `SetEnvVars`/`ClearEnvVars` are the export pair, gated by `Config.Enabled`/`Config.URL` (the `Config.SetGlobalEnv` flag is the host's own switch for calling them): when enabled, `HTTP_PROXY`/`HTTPS_PROXY` (both cases) carry the URL with the userinfo **stripped**, `NO_PROXY`/`no_proxy` the bypass list (written only when the list is non-empty), `SSL_CERT_DIR` the CA directory; a disabled or URL-less config clears the whole set so a stopped proxy does not keep routing child processes.
 - The package never imports an engine or host module.
 
 ## Configuration
 
-No config file: the host maps its own `proxy.*` section onto `Config` and expands `${VAR}` in the values before handing them in.
+No config file: the host maps its own proxy section onto `Config` and expands `${VAR}` in the values before handing them in.
 
 ## Extension Points
 
-- A new outbound consumer calls `BuildClient` with its own timeout and layers any policy on the returned client (the client is a copy; a shared transport is never mutated by a consumer).
-- A new bypass rule changes `BypassMatcher` only — every consumer (proxy routing, TLS pin gates) follows automatically.
+- A new outbound consumer calls `BuildClient` with its own timeout and layers any policy on the returned client — each call builds a fresh transport and client, so no two consumers share mutable transport state.
+- A new bypass rule changes `BypassMatcher` only — every consumer of the matcher (proxy routing, and the host inputs that populate `DialPolicy` for the TLS pin gates) follows automatically.
 
 ## Related Specs
 
-- [llmtls.md](llmtls.md) - the TLS pin resolvers consuming `BypassMatcher`/`DialPolicy`
+- [llmtls.md](llmtls.md) - the TLS pin resolvers consuming the `DialPolicy` that the host derives from `BypassMatcher`
 - [llmbudget.md](llmbudget.md) - the request budget layered on a proxy-aware transport

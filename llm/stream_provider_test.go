@@ -98,7 +98,7 @@ func TestOpenAIProvider_ChatCompletionStream_SinkErrorAborts(t *testing.T) {
 // TestOpenAIProvider_ChatCompletionStream_ReasoningDeltas verifies that
 // non-standard reasoning_content deltas (DeepSeek et al.) are forwarded as
 // Reasoning deltas and assembled into the response — the streaming counterpart
-// of the synchronous path's reasoning parity line (ADR-009).
+// of the synchronous path's reasoning parity line .
 func TestOpenAIProvider_ChatCompletionStream_ReasoningDeltas(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

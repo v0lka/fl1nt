@@ -203,7 +203,7 @@ func TestAnthropicProvider_BuildRequest_NoSystemNoToolsNoTemp(t *testing.T) {
 // provider defaults MaxTokens to defaultAnthropicMaxTokens when the caller
 // does not set it (zero). The Anthropic Messages API requires max_tokens > 0;
 // omitting it causes a 400 "Missing key ['max_tokens']" error. Internal
-// callers (classification router, planner, reflector, context-compaction)
+// callers (classification, routing, reflection, context compaction)
 // rely on this default.
 func TestAnthropicProvider_BuildRequest_DefaultMaxTokens(t *testing.T) {
 	p, _ := NewAnthropicProvider(AnthropicProviderConfig{APIKey: "test-key"})

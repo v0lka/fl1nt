@@ -48,7 +48,7 @@ const maxCacheInputBytes = 4 * 1024
 // its short key is retired (retiredShort) and never reused or aliased, so stale
 // history references resolve to not-found rather than to unrelated content.
 //
-// Cache entries live for the duration of a session (per-orchestrator lifetime).
+// Cache entries live for the duration of a session (per-run lifetime).
 // MCP tool entries are subject to TTL-based expiry.
 type ToolResultCache struct {
 	mu           sync.RWMutex

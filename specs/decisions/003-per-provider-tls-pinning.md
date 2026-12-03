@@ -64,3 +64,15 @@ The pin also interacts with the operator's HTTP proxy. A TLS-intercepting proxy 
 - [domains/proxy.md](../domains/proxy.md) — the proxy transport and the bypass matcher both resolvers share
 - [decision 004](./004-adaptive-llm-request-budgets.md) — the request-budget transport layered on top of the pin
 - [domains/llm-providers.md](../domains/llm-providers.md) — the provider surface the pin serves
+
+## Corrigendum (2026-12-03)
+
+The resolver table in **Decision** is a shorthand with one cell that reads as wrong once the proxy is active and the host is bypassed. The current behaviour of `DirectDialClient` (all cases):
+
+| condition | no pin | pin set |
+| --------- | ------ | ------- |
+| proxy active, host not bypassed (`HostThroughProxy()`) | the proxy client verbatim | the proxy client verbatim |
+| proxy active, host bypassed | a clone of the proxy client with proxy routing stripped | a fresh pinned client carrying the proxy client's `Timeout` |
+| no proxy | `nil` | a fresh pinned client |
+
+So "no pin → `nil`" holds only in the no-proxy case; a bypassed host gets a direct derived client rather than `nil`, because `nil` means "dial directly" and would drop the operator's routing. `RouterEntryClient` is unchanged by this correction: `nil` whenever the proxy dials the host or no pin is set, otherwise a pinned clone with proxy routing stripped when the proxy is active. The full matrix is recorded in [domains/llmtls.md](../domains/llmtls.md).

@@ -53,3 +53,7 @@ The distinction the model and the host actually need is not "which syscall faile
 - [contracts/tools.md](../contracts/tools.md) — `ToolResult` / `ToolErrorKind` interfaces, the error-class rules and the breaking-change checklist
 - [domains/tool-system/builtins.md](../domains/tool-system/builtins.md) — the built-in error handling and the invariant pinned by the guard
 - [domains/tool-system/README.md](../domains/tool-system/README.md) — the tool registry pipeline, input validation and the remedy rule
+
+## Historical Note
+
+*2026-12-03.* The argument-contract phrase set enforced by `contractPhrases` in `tools/builtins/error_kind_guard_test.go` has since been extended; its current membership is: "required", "must be", "must not", "cannot be empty", "invalid argument", "invalid url", "invalid timeout", "only http and https", "is not a directory", "is a directory, use", "is not unique", "not found in file".

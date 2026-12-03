@@ -10,7 +10,7 @@ import (
 )
 
 // lockOffsetHigh is the high dword of the lock byte range's start offset:
-// 0x7FFFFFFF_00000000 — 2^63, roughly 8 EiB into the file, far beyond any
+// 0x7FFFFFFF_00000000 — 2^63 − 2^32, roughly 8 EiB into the file, far beyond any
 // reachable size (NTFS caps files at 256 TB). Windows region locks taken
 // with LockFileEx are mandatory for other handles — a reader touching the
 // locked range would fail with ERROR_LOCK_VIOLATION — so the range must sit

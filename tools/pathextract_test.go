@@ -182,7 +182,7 @@ func TestAllPathsInSessionRoots_SeparatorRunNotPath(t *testing.T) {
 			// semantics). Before the fix the "//" was extracted and cleaned to
 			// the filesystem root, an out-of-root path.
 			name:       "sed address alone extracts no path",
-			cmd:        "rg 'func ' -n core/conductor.go | sed 's/.*function //' | sort -u",
+			cmd:        "rg 'func ' -n core/engine.go | sed 's/.*function //' | sort -u",
 			wantPaths:  nil,
 			wantInRoot: false,
 		},

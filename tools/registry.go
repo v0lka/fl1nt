@@ -61,8 +61,9 @@ func (r *ToolRegistry) SetInputValidationEnabled(enabled bool) {
 	r.inputValidationEnabled = enabled
 }
 
-// SetLogger sets the logger used for registration warnings.
-// If nil (or never called), slog.Default() is used.
+// SetLogger sets the logger retained by the registry for diagnostics.
+// The registry currently emits no log records — registration failures are
+// reported as returned errors — so the stored logger is unused.
 func (r *ToolRegistry) SetLogger(l *slog.Logger) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

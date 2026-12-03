@@ -1867,7 +1867,7 @@ func TestVulnerableOutputsInputHint(t *testing.T) {
 		Action: llm.ToolCall{
 			ID:    "call_1",
 			Name:  "read_file",
-			Input: json.RawMessage(`{"file_path": "core/orchestrator.go", "offset": 0}`),
+			Input: json.RawMessage(`{"file_path": "core/engine.go", "offset": 0}`),
 		},
 		Observation: "file content...",
 		TokensUsed:  100,
@@ -1892,8 +1892,8 @@ func TestVulnerableOutputsInputHint(t *testing.T) {
 	}
 
 	// read_file should extract "file_path" key
-	if vulnerable[0].InputHint != "core/orchestrator.go" {
-		t.Errorf("Expected InputHint 'core/orchestrator.go', got %q", vulnerable[0].InputHint)
+	if vulnerable[0].InputHint != "core/engine.go" {
+		t.Errorf("Expected InputHint 'core/engine.go', got %q", vulnerable[0].InputHint)
 	}
 
 	// ripgrep tries keys in order: path, file_path, file, pattern, query, command

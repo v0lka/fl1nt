@@ -11,7 +11,7 @@
 // subagent is launched under that profile.
 //
 // The package is intentionally self-contained: it imports only the Go standard
-// library plus gopkg.in/yaml.v3 and log/slog. It mirrors the skills package's
+// library plus gopkg.in/yaml.v3, log/slog and the module's own safeio package. It mirrors the skills package's
 // Manager/Parser design.
 package agents
 

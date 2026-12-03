@@ -266,7 +266,7 @@ type EnvFormatOptions struct {
 	HideHomeDir bool
 }
 
-// FormatFullEnvBlock returns a detailed environment block for executor/planner prompts.
+// FormatFullEnvBlock returns a detailed environment block for executor prompts.
 // Set opts.HideHomeDir to true to suppress the home directory line (e.g., in CHAT mode).
 // Returns "" if info is nil.
 func FormatFullEnvBlock(info *EnvInfo, opts EnvFormatOptions) string {
@@ -299,7 +299,7 @@ func FormatFullEnvBlock(info *EnvInfo, opts EnvFormatOptions) string {
 	return b.String()
 }
 
-// FormatCompactEnvBlock returns a minimal environment block for evaluator/judge/reflector prompts.
+// FormatCompactEnvBlock returns a minimal environment block for evaluator/judge prompts.
 // Includes OS, date, and timezone. Returns "" if info is nil.
 func FormatCompactEnvBlock(info *EnvInfo) string {
 	if info == nil {

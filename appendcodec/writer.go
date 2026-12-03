@@ -54,7 +54,8 @@ var ErrClosed = errors.New("appendcodec: writer already closed")
 // ErrMagicMismatch is returned by OpenAppend when the existing content of the
 // target file cannot be appended to with the requested codec (gzip onto plain
 // text, zstd onto gzip, any codec onto itself mismatched). Test it with
-// errors.Is; the concrete type is *MagicMismatchError.
+// errors.Is; a magic conflict additionally carries a *MagicMismatchError (a
+// live-stream codec conflict wraps the sentinel only).
 var ErrMagicMismatch = errors.New("appendcodec: existing content does not match codec")
 
 // ErrLocked is returned by OpenAppend when the advisory lock on the target
@@ -212,7 +213,7 @@ func OpenAppend(path string, codec Codec, windowLog int) (io.WriteCloser, error)
 		// case-sensitive directory (fsutil file setCaseSensitiveInfo, WSL
 		// interop) two case-variant paths are distinct files that now share
 		// one entry — the second open queues through the first file's
-		// encoder instead of erroring (see ADR-010's Windows notes).
+		// encoder instead of erroring (see the Windows locking notes in specs/domains/appendcodec.md).
 		key = strings.ToLower(key)
 	}
 

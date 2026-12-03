@@ -32,7 +32,7 @@ specs/
 └── decisions/                      Architecture Decision Records (NNN-slug.md; full list in INDEX.md)
 ```
 
-The repository is in bootstrap: `architecture/`, `domains/`, `contracts/` and `decisions/` are created by the first spec that needs them. Directories are never pre-created empty.
+Directories under `specs/` are created by the first spec that needs them (`architecture/` exists only once an architecture spec does). Directories are never pre-created empty.
 
 ## Naming Conventions
 
@@ -86,7 +86,7 @@ How to add new behavior without breaking existing functionality.
 
 ### Domain Detail (`domains/*/<name>.md`)
 
-For individual components within a domain:
+For individual components within a domain. A single-component domain documented as one file (`domains/<name>.md`) may use either this template or the Domain README template; this repository uses both forms (the Domain Detail form for `appendcodec`, `ignore`, `pathutil` and `sysproc`, the Domain README form for the others).
 
 ```markdown
 # [Component Name]
@@ -124,7 +124,7 @@ Properties that always hold for this component.
 ### Contract (`contracts/*.md`)
 
 ```markdown
-# Contract: [Consumer A] <-> [Provider B]
+# Contract: [Topic]
 
 ## Boundary Rule
 
@@ -132,8 +132,8 @@ One sentence: direction of dependency and what is NOT allowed.
 
 ## Interfaces
 
-| Interface | Package | Consumed By | Purpose |
-| --------- | ------- | ----------- | ------- |
+| Interface / Type | Package | Implemented / Consumed By | Purpose |
+| ---------------- | ------- | ------------------------- | ------- |
 
 ## Initialization
 
@@ -214,10 +214,10 @@ Optional trailing sections follow `## Alternatives Considered` in this order:
 
 ## Cross-References
 
-- Always use relative paths from the `specs/` directory
+- Always use relative paths, resolved from the file that contains the link (standard markdown link resolution), e.g. `memory/README.md` inside `domains/agent.md`, `../contracts/tools.md` inside `domains/tool-system/builtins.md`
 - Format: `[display text](relative/path.md)`
-- For intra-file section references: `[display text](relative/path.md#section-name)` (lowercase, hyphens)
-- When referencing source code: backtick path from repo root, e.g. `pathutil/iswithin.go`
+- For section references: `[display text](relative/path.md#section-name)` when the target is another file, or `[display text](#section-name)` for a section in the same file (lowercase, hyphens)
+- When referencing source code: backtick path from repo root, e.g. `pathutil/pathutil.go`
 - When referencing another repository's spec: name it by its role in this library's story and link to its canonical location — never copy it here, and never make a spec's rule depend on that document's wording
 - **No line numbers** in code references. File paths combined with identifiers provide sufficient specificity; line numbers drift with every change.
 
@@ -236,7 +236,7 @@ Optional trailing sections follow `## Alternatives Considered` in this order:
 2. Preserve the document format (sections, ordering) defined in this META.md
 3. Update cross-references if file paths changed
 4. After adding or removing a spec file, update `INDEX.md`
-5. ADRs with `Status: Accepted` are immutable once committed to the repository; an uncommitted accepted ADR is an editable draft, and a committed one is superseded by a new ADR. The single permitted edit besides the `Status` line is an appended **Historical Note**: a dated record of the successor state for a path, identifier, or enumerated set named above that has since been renamed, moved, removed, or extended. The note states the current location or membership only — it never rewords `Context`, `Decision`, `Consequences` or `Alternatives Considered`, and it never changes what was decided
+5. ADRs with `Status: Accepted` are immutable once committed to the repository; an uncommitted accepted ADR is an editable draft, and a committed one is superseded by a new ADR. Besides the `Status` line, the only permitted edits are the appended trailing sections this document already allows — **Historical Note** (a dated record of the successor state for a path, identifier, or enumerated set named above) and **Amendment**/**Corrigendum** (a dated, scoped correction or extension). None of them rewords `Context`, `Decision`, `Consequences` or `Alternatives Considered`, and none changes what was decided
 
 ### Validation checklist
 

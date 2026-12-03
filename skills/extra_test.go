@@ -19,7 +19,7 @@ func TestSkillManagerLogWithLogger(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	mgr := NewSkillManager([]string{dir}, slog.Default())
-	// The log method returns slog.Default() when logger is nil,
+	// The log method falls back to a stderr text handler when logger is nil,
 	// but we want to exercise the branch where logger is non-nil.
 	// We can't easily assert the return value, but we ensure no panic.
 	l := mgr.log()

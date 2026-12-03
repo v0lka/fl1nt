@@ -84,7 +84,7 @@ func TestTool_Group_InvalidOverrideFallsBackToTransport(t *testing.T) {
 
 // TestTool_Group_SystemOverrideIsIgnored verifies the reserved system group is
 // never honored as a ToolGroupOverride: "system" declares a valid group, but
-// hosts treat system tools as trusted orchestration builtins that bypass
+// hosts treat system tools as trusted system builtins that bypass
 // policy gates — honoring the override would exempt an entire untrusted
 // external server from every security check. Like any other invalid override,
 // it falls back to the transport-derived group.

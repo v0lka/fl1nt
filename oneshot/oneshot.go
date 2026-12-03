@@ -130,7 +130,7 @@ type Options[T any] struct {
 	RetryHint string
 	// RetryHintFn, when non-nil, renders the retry hint for each nudge from
 	// the parse error that triggered it, so callers whose corrective feedback
-	// depends on WHAT failed (e.g. a planner distinguishing "invalid JSON"
+	// depends on WHAT failed (e.g. a caller distinguishing "invalid JSON"
 	// from "valid JSON but zero steps") can restate the exact problem. The
 	// error is the caller's own parse error — format diagnostics, safe to
 	// quote back. When non-nil it takes precedence over RetryHint; when nil,

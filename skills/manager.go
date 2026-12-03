@@ -147,8 +147,9 @@ func (m *SkillManager) SkillPath(name string) (string, bool) {
 
 // SafeResolvePath resolves a relative path within a base directory, preventing
 // path traversal attacks. Returns the cleaned absolute path or an error if the
-// resolved path escapes the base directory. Used by both SkillManager and
-// ReadSkillResourceTool to eliminate duplication (S-19).
+// resolved path escapes the base directory. ReadSkillResourceTool uses it to
+// access skill-bundled resources; SkillManager exposes the per-skill directory
+// through SkillPath.
 //
 // Containment respects the session case-sensitivity flag (see
 // [tools.CaseInsensitivePathsFrom]): case-insensitive filesystems (macOS

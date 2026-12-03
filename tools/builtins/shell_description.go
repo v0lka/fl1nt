@@ -3,7 +3,7 @@
 // shell_description.go — description composition for the shell-exec tools
 // (bash_exec on Unix, posh_exec on Windows). The tool description is the
 // channel that reaches EVERY agent able to call the tool: it is part of the
-// tools catalog attached to each request (Conductor, subagents, verifiers,
+// tools catalog attached to each request (agents, subagents, verifiers,
 // E2S loops alike). When the host configures an operator shell-invocation
 // override, the description must therefore name the actual launch command and
 // the declared shell compatibility — otherwise the model keeps writing bash

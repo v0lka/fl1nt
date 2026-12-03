@@ -454,7 +454,7 @@ func (p *AnthropicProvider) buildRequest(req ChatRequest, mapping *toolNameMappi
 	// Set system prompt: cache-armed requests always render MultiSystem parts
 	// (the wire accepts the array form interchangeably with the plain string),
 	// with ONE cache_control breakpoint at the END OF THE STABLE SYSTEM — the
-	// boundary the planner's CacheBreakMarker produced (stable prefix first,
+	// boundary the caller's CacheBreakMarker produced (stable prefix first,
 	// dynamic suffix last). A breakpoint marks the longest prefix ending at
 	// its block, so a single breakpoint on the boundary part caches the whole
 	// stable prefix; marking several parts would only spend nested breakpoints
@@ -740,7 +740,7 @@ func (p *AnthropicProvider) convertMessage(msg Message, mapping *toolNameMapping
 
 	case "tool":
 		// Tool results may carry images (ToolResult.Images → Message.
-		// ContentBlocks, see ADR-015). The Messages API renders them NATIVELY
+		// ContentBlocks, see specs/contracts/llm-providers.md). The Messages API renders them NATIVELY
 		// inside the tool_result content array: [text(result), image...]. The
 		// no-image path calls NewToolResultMessageContent unchanged so the
 		// rendered block — and the prompt prefix it belongs to — stays

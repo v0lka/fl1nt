@@ -6,9 +6,9 @@ Discovery, parsing, and management of **Subagent Profiles** — `AGENT.md` docum
 
 ## Key Files
 
-- `github.com/v0lka/fl1nt/agents` — `AgentManager`, `NewAgentManager`, `Scan`, `List`, `Get`
-- `github.com/v0lka/fl1nt/agents` (parsing) — `ParseAgent`, `ParseError`, `parseFrontmatter`
-- `github.com/v0lka/fl1nt/agents` (types) — `Agent`, `AgentMetadata`, `AgentDescriptor`, `ToolPreference`, `ToolPreferenceWithError`, `RequiredSkills`, `ToolGroupTokens`, `NormalizeToolGroupToken`
+- `agents/manager.go` — `AgentManager`, `NewAgentManager`, `Scan`, `List`, `Get`
+- `agents/parser.go` — `ParseAgent`, `ParseError`, `parseFrontmatter`
+- `agents/types.go` — `Agent`, `AgentMetadata`, `AgentDescriptor`, `ToolPreference`, `ToolPreferenceWithError`, `RequiredSkills`, `ToolGroupTokens`, `NormalizeToolGroupToken`
 
 ## Core Types
 
@@ -117,14 +117,12 @@ When a subagent is launched under a named profile, the execution layer applies t
 | `Tools` (`ToolPreferenceWithError`) | the subagent's tool-group budget; validation errors abort preference resolution rather than widening access |
 | `Skills` (`RequiredSkills`) | the skill names the launched subagent must have activated; validation errors fail the profile rather than silently dropping skills |
 | `MaxSteps` | the ReAct iteration cap (0/absent → derived from task complexity) |
-| `Model` | forced via `agent.NewModelProviderOverrideCaller` (pins `req.Provider` + `req.Model` per call — see the router contract); the legacy model-only `agent.NewModelOverrideCaller` is kept and delegates with an empty provider. Carried on `AgentDescriptor.Model` for discovery-time visibility |
+| `Model` | a per-agent model override, carried on `AgentDescriptor.Model` for discovery-time visibility; the executing engine pins `req.Provider`/`req.Model` on the profile's calls (see the [LLM router contract](../contracts/llm-providers.md) — `req.Model` is only filled when empty, and a non-empty `req.Provider` routes to the named configured provider) |
 | `AllowRedelegate` | whether the subagent may launch further subagents |
 | `Hidden` | discovery visibility only (does not affect invocation) |
 | `Color` | UI badge accent (host/UI concern) |
 
-`NewModelProviderOverrideCaller(inner LLMCaller, provider, model string)` pins `req.Provider` and/or `req.Model` on every call; each override applies independently and only when non-empty, and both empty returns `inner` unchanged, so the override applies conditionally without callers branching on it. It relies on the [LLM router contract](../contracts/llm-providers.md) that `req.Model` is only filled when empty — setting it beforehand bypasses the router's active-model selection for that caller — and that a non-empty `req.Provider` routes the call to the named configured provider (unknown name: immediate non-retryable error, zero attempts). A caller whose model is pinned is immune to a mid-task `SetModel`; a provider-only pin (empty model) keeps routing to the named provider but its model keeps tracking the router's active model. `NewModelOverrideCaller(inner LLMCaller, model string)` is the legacy model-only form and never touches provider routing.
-
-A plan step targets a profile via the `PlanStep.Agent` field; the name is resolved by the execution layer (e.g. the Conductor's agent resolver).
+The delegating runtime binds a profile name to `AgentManager.Get(name)` and applies the returned fields to the subagent it launches. This package never references a plan, task, or session type — it only discovers, parses, and serves profiles.
 
 ## Invariants
 
@@ -152,4 +150,4 @@ A plan step targets a profile via the `PlanStep.Agent` field; the name is resolv
 
 - [skills.md](skills.md) — the sibling package whose Manager/Parser design this mirrors
 - [safeio.md](safeio.md) — read hardening behind AGENT.md reads
-- [../contracts/llm-providers.md](../contracts/llm-providers.md) — the model-override router contract `NewModelOverrideCaller` relies on
+- [../contracts/llm-providers.md](../contracts/llm-providers.md) — the router contract the executing engine's model pin relies on

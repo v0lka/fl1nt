@@ -80,7 +80,7 @@ type ServerConfig struct {
 	// to a process on the same machine). An empty, undeclared, or reserved
 	// value is ignored and the transport default applies — in particular the
 	// reserved "system" group is NEVER honored: hosts treat system tools as
-	// trusted orchestration builtins that bypass policy gates, so honoring a
+	// trusted system builtins that bypass policy gates, so honoring a
 	// system override would exempt an entire untrusted external server from
 	// every security check.
 	ToolGroupOverride sdktools.ToolGroup
@@ -256,7 +256,7 @@ func (s *Server) Connect(ctx context.Context, cfg ServerConfig) error {
 // when it declares a valid, non-reserved group, otherwise the group derived
 // from the active transport (stdio → local_mcp, http → remote_mcp). The
 // reserved GroupSystem is ignored like an invalid override — an external MCP
-// server's tools are never host-trusted orchestration builtins.
+// server's tools are never host-trusted system builtins.
 func (s *Server) ToolGroup() sdktools.ToolGroup {
 	s.mu.RLock()
 	override := s.toolGroupOverride

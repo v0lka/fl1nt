@@ -88,14 +88,14 @@ type CircuitBreakerConfig struct {
 	ContractRejectAbortThreshold int // consecutive contract rejections on the same tool before abort
 
 	// Fruitless result detector: catches consecutive minimal-result calls
-	FruitlessNudgeThreshold int // consecutive minimal-result calls before nudge (default: 4)
-	FruitlessAbortThreshold int // consecutive minimal-result calls before abort (default: 6)
-	FruitlessMaxResultLen   int // result length at or below which a call is "fruitless" (default: 32)
+	FruitlessNudgeThreshold int // consecutive minimal-result calls before nudge (default: 5)
+	FruitlessAbortThreshold int // consecutive minimal-result calls before abort (default: 8)
+	FruitlessMaxResultLen   int // result length at or below which a call is "fruitless" (default: 48)
 
 	// Same-tool repetition detector: catches same tool with varied args but similar results
-	SameToolRepeatNudgeThreshold int // same tool with varied args, similar results (default: 6)
-	SameToolRepeatAbortThreshold int // abort threshold (default: 10)
-	SameToolResultSizeDelta      int // max result length difference to consider "similar" (default: 64)
+	SameToolRepeatNudgeThreshold int // same tool with varied args, similar results (default: 8)
+	SameToolRepeatAbortThreshold int // abort threshold (default: 12)
+	SameToolResultSizeDelta      int // max result length difference to consider "similar" (default: 128)
 }
 
 // LLMCaller is the interface Executor needs from the LLM layer.
@@ -150,7 +150,7 @@ type ContextManager interface {
 
 // InterjectionConsumer is an optional capability interface for
 // ContextManager implementations that hold a one-shot pending user message
-// (set via the orchestration.InterjectionAware capability by the Conductor).
+// (set through the consumer's interjection capability).
 // The executor calls ConsumePendingUserInterjection after a successful LLM
 // response so the nudge — which BuildPrompt appends on every call until
 // consumed — is retired after exactly one successful LLM call.

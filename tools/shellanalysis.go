@@ -1316,7 +1316,7 @@ func shellFirstFlagFreeOperand(args []string) (string, bool) {
 //     (a $VAR the binding layer could not resolve) keeps the marker off.
 //
 // The marker encodes the operator-trust premise "the session roots are
-// trusted" (the same premise as workspace auto-approval); see ADR-052.
+// trusted" (the same premise as workspace auto-approval); see specs/domains/tool-system/builtins.md.
 
 // shellVerificationDrivers catalogues the verification-driver binaries. The
 // map value is the allowed first-operand (subcommand) allowlist; nil means

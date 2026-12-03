@@ -24,7 +24,7 @@ const unknownConversationStrategyFmt = "memory: unknown conversation compaction 
 // of user/assistant exchanges) using the named strategy, returning the compacted
 // messages. Unlike the step-based strategies (which operate on []agent.Step inside
 // a ContextWindow), this API serves callers that hold raw conversation histories —
-// e.g. a session orchestrator compacting cross-task dialogue context on demand.
+// e.g. a caller compacting cross-task dialogue context on demand.
 //
 // This is a PURELY STRUCTURAL operation: each strategy applies its configured
 // message-count window exactly, with no token-budget sizing and no token trim.

@@ -479,8 +479,8 @@ func TestListFiltered_MCPSource(t *testing.T) {
 	}
 }
 
-// TestListFiltered_GroupPopulated verifies the descriptor path that planner/
-// executor consumers read carries each tool's live capability group: the
+// TestListFiltered_GroupPopulated verifies the descriptor path that tool-catalog
+// consumers read carries each tool's live capability group: the
 // Group field must mirror Tool.Group() for declared tools (the group alone
 // drives allow-lists and policy resolution per the group contract), and an
 // undeclared group must surface as empty (fail-closed for group filtering —

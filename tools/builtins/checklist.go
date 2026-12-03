@@ -45,7 +45,7 @@ func NewUpdateChecklistTool() *UpdateChecklistTool {
 			},
 			"step_id": {
 				"type": "string",
-				"description": "Optional: the plan step ID this checklist belongs to. Pass this when executing a declared plan inline (as the Conductor) to track which plan step you are working on. Omit for a standalone checklist or when running as a delegated subagent (inferred from context)."
+				"description": "Optional: the step ID this checklist belongs to. Pass this when executing a declared plan step inline to track which step you are working on. Omit for a standalone checklist or when running as a delegated subagent (inferred from context)."
 			}
 		},
 		"required": ["todo_list"]
@@ -146,7 +146,7 @@ func parseAndValidateTodoList(input string) todoParseResult {
 }
 
 // Execute validates the checklist and emits a StepTodoUpdate event.
-// The stepID may be empty for a standalone checklist (Conductor without a
+// The stepID may be empty for a standalone checklist (a run without a
 // declared plan); in that case the update is still emitted so the UI can
 // render a standalone checklist card.
 func (t *UpdateChecklistTool) Execute(ctx context.Context, input json.RawMessage) (tools.ToolResult, error) {
