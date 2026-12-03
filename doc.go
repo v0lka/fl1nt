@@ -9,7 +9,8 @@
 // one-way, per c0wrk ADR-140 ("fl1nt extraction"). Consumers (sp4rk, c0wrk)
 // import fl1nt packages directly; no re-export layers exist.
 //
-// The module starts nearly empty by design: packages arrive through reviewed
-// waves — strangler waves from sp4rk and descend waves from c0wrk (c0wrk
-// ADR-140 §7) — each carrying code and tests together.
+// The primitive set is resident: packages arrived through reviewed waves —
+// strangler waves from sp4rk and descend waves from c0wrk (c0wrk ADR-140
+// §7) — each carrying code and tests together. The canonical specs for every
+// primitive domain live in this repository's specs/ (c0wrk ADR-140 §8).
 package fl1nt

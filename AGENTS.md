@@ -10,7 +10,7 @@ It carries the threat model sketch, the hard constraints (fail-closed defaults, 
 
 ## Specifications
 
-Formal design specifications live in [`specs/`](specs/) — see [`specs/INDEX.md`](specs/INDEX.md) for navigation and [`specs/META.md`](specs/META.md) for formats and update rules. Before making structural changes, read the relevant spec; before creating or updating one, follow META.md. ADRs for fl1nt-internal decisions live in `specs/decisions/` (numbering starts at `001` there); cross-repository decisions (the extraction program, the go.work cycle) live in c0wrk's `specs/decisions/` — c0wrk ADR-140 is the record that created this repository.
+Formal design specifications live in [`specs/`](specs/) — see [`specs/INDEX.md`](specs/INDEX.md) for navigation and [`specs/META.md`](specs/META.md) for formats and update rules. The spec set is the canonical documentation of every primitive domain (the sp4rk copies of the transferred specs are historical origin there). Before making structural changes, read the relevant spec; before creating or updating one, follow META.md. ADRs for fl1nt-internal decisions live in `specs/decisions/` (numbering starts at `001` there); cross-repository decisions (the extraction program, the descend waves, the spec split, the go.work cycle) live in c0wrk's `specs/decisions/` — c0wrk ADR-140 is the record that created this repository.
 
 ## Project shape
 

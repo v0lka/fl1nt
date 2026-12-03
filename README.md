@@ -16,7 +16,7 @@ Nothing in fl1nt knows it is being used by an agent. If a package needs a router
 
 ## Status
 
-Bootstrap. The module starts nearly empty by design: packages migrate from sp4rk through reviewed **strangler waves** — and descend from c0wrk through the reverse-direction **descend waves** (c0wrk ADR-140 §7; the first set — `llmbudget`, `llmtls`, `proxy` — arrived in release window №2) — each moving code and tests together, with the combined suites kept green through every step (c0wrk ADR-140, "fl1nt extraction").
+The primitive set is in place: the agent-loop types, LLM providers, tools (registry, builtins, MCP gateway, websearch), memory/compaction, oneshot, skills, agents, prompt building, and the leaf libraries (`pathutil`, `safeio`, `strutil`, `sysproc`, `appendcodec`, `ignore`, `security`, `prompt`) arrived from sp4rk through reviewed **strangler waves** (release window №1); c0wrk's transport primitives — `llmbudget`, `llmtls`, `proxy` — **descended** in release window №2 (c0wrk ADR-140 §7); the spec split completed in release window №3 — the canonical specs for every primitive domain live in [specs/](specs/) (c0wrk ADR-140 §8). Every wave moved code and tests together, with the combined suites kept green through every step (c0wrk ADR-140, "fl1nt extraction").
 
 Two standing criteria gate every wave:
 
