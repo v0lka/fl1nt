@@ -16,7 +16,7 @@ Nothing in fl1nt knows it is being used by an agent. If a package needs a router
 
 ## Status
 
-Bootstrap. The module starts nearly empty by design: packages migrate from sp4rk through reviewed **strangler waves**, each moving code and tests together, with the combined sp4rk + c0wrk suites kept green through every step (c0wrk ADR-140, "fl1nt extraction").
+Bootstrap. The module starts nearly empty by design: packages migrate from sp4rk through reviewed **strangler waves** — and descend from c0wrk through the reverse-direction **descend waves** (c0wrk ADR-140 §7; the first set — `llmbudget`, `llmtls`, `proxy` — arrived in release window №2) — each moving code and tests together, with the combined suites kept green through every step (c0wrk ADR-140, "fl1nt extraction").
 
 Two standing criteria gate every wave:
 
@@ -35,4 +35,4 @@ Code agent guidance lives in [AGENTS.md](AGENTS.md). Formal specifications live 
 
 ## Cross-repo development cycle
 
-fl1nt participates in the c0wrk-root local workspace during cross-repo development cycles: the gitignored `c0wrk/go.work` lists this checkout alongside sp4rk and flowsh, while every `go.mod` still pins published commits as the source of truth (c0wrk ADR-031, extended by ADR-140). A `go.work` file must never exist in this repository. The publishing order at the release point is **fl1nt → sp4rk → c0wrk**: sp4rk's pin advance consumes the fresh fl1nt, and c0wrk's consumes the fresh sp4rk.
+fl1nt participates in the c0wrk-root local workspace during cross-repo development cycles: the gitignored `c0wrk/go.work` lists this checkout alongside sp4rk and flowsh, while every `go.mod` still pins published commits as the source of truth (c0wrk ADR-031, extended by ADR-140). A `go.work` file must never exist in this repository. The publishing order at the release point is **fl1nt → sp4rk → c0wrk**: sp4rk's pin advance consumes the fresh fl1nt, and c0wrk's consumes the fresh sp4rk. Descend waves (c0wrk → fl1nt) shorten the chain to **fl1nt → c0wrk** — sp4rk may adopt the descended packages, but is never obliged to.

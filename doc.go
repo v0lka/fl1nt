@@ -9,6 +9,7 @@
 // one-way, per c0wrk ADR-140 ("fl1nt extraction"). Consumers (sp4rk, c0wrk)
 // import fl1nt packages directly; no re-export layers exist.
 //
-// The module starts nearly empty by design: packages migrate from sp4rk
-// through reviewed strangler waves, each carrying code and tests together.
+// The module starts nearly empty by design: packages arrive through reviewed
+// waves — strangler waves from sp4rk and descend waves from c0wrk (c0wrk
+// ADR-140 §7) — each carrying code and tests together.
 package fl1nt
