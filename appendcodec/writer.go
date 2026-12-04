@@ -264,21 +264,9 @@ func OpenAppend(path string, codec Codec, windowLog int) (io.WriteCloser, error)
 		return nil, fmt.Errorf("%w: %s", ErrUnknownCodec, codec)
 	}
 
-	key, err := filepath.Abs(path)
+	key, err := registryKey(path)
 	if err != nil {
 		return nil, fmt.Errorf("appendcodec: resolve %s: %w", path, err)
-	}
-	key = filepath.Clean(key)
-	if runtime.GOOS == "windows" {
-		// Windows paths are case-insensitive: fold the case so aliases such
-		// as C:\Logs\A and c:\logs\a hit one registry entry instead of
-		// degrading a same-process share to ErrLocked. Caveat: on a
-		// case-sensitive directory (fsutil file setCaseSensitiveInfo, WSL
-		// interop) two case-variant paths are distinct files that share one
-		// key, so the registry hit is verified by file identity below and
-		// refused with ErrPathAlias when the identities differ (see the
-		// Windows locking notes in specs/domains/appendcodec.md).
-		key = strings.ToLower(key)
 	}
 
 	// CodecNone takes the compatibility path — no lock, no registry. See the
@@ -320,6 +308,34 @@ func OpenAppend(path string, codec Codec, windowLog int) (io.WriteCloser, error)
 	s := &sharedStream{appendWriter: w, codec: codec, key: key, refs: 1}
 	streamRegistry.m[key] = s
 	return &queuedWriter{s: s}, nil
+}
+
+// registryKey normalizes path into the shared-stream registry key: the
+// absolute, cleaned spelling, case-folded on Windows.
+//
+// The key is a path STRING, not a file identity — verifySameFile supplies the
+// identity half of a registry join. Windows paths are case-insensitive, so the
+// case is folded there: aliases such as C:\Logs\A and c:\logs\a then hit one
+// registry entry instead of degrading a same-process share to ErrLocked.
+// Caveat: on a case-sensitive directory (fsutil file setCaseSensitiveInfo, WSL
+// interop) two case-variant paths are distinct files that share one key, so the
+// registry hit is verified by identity and refused with ErrPathAlias when the
+// identities differ (see the Windows locking notes in
+// specs/domains/appendcodec.md).
+//
+// It is a function rather than inline code so the registry-key tests normalize
+// a path exactly as an open does; spelling the rule twice is how a test drifts
+// from the implementation.
+func registryKey(path string) (string, error) {
+	key, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	key = filepath.Clean(key)
+	if runtime.GOOS == "windows" {
+		key = strings.ToLower(key)
+	}
+	return key, nil
 }
 
 // openAppendNone is the CodecNone open path: the pre-appendcodec semantics

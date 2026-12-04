@@ -477,3 +477,35 @@ func TestMkdirAllRealWithin_NonDirectoryComponentKeepsTaxonomy(t *testing.T) {
 		t.Fatalf("MkdirAllRealWithin(link-to-file) err = %v, want errors.Is(err, ErrNotDirectory)", err)
 	}
 }
+
+// TestMkdirAllRealWithin_SymlinkedAncestorKeepsTaxonomy reproduces a caller
+// whose root sits under a symlinked ancestor — macOS's /var -> /private/var, an
+// operator-moved agent directory, or any aliased spelling — so the resolved
+// boundary and the caller's spelling diverge ABOVE root, where no containment
+// decision is being made. A plain file in a component position must still be
+// the documented ErrNotDirectory: the classification walks the caller's own
+// component chain, and comparing that chain against the resolved boundary would
+// make every such call look like an escape.
+func TestMkdirAllRealWithin_SymlinkedAncestorKeepsTaxonomy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires privileges on Windows")
+	}
+	realParent := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(realParent, alias); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(alias, "agent")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(root, "plain.txt")
+	if err := os.WriteFile(plain, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := MkdirAllRealWithin(root, filepath.Join(plain, "sub"), 0o755)
+	if !errors.Is(err, ErrNotDirectory) {
+		t.Fatalf("MkdirAllRealWithin under a symlinked ancestor err = %v, want errors.Is(err, ErrNotDirectory)", err)
+	}
+}

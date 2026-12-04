@@ -264,11 +264,14 @@ func TestVerifySameFile(t *testing.T) {
 // Close retires it.
 func TestOpenAppendSamePathSharesRefs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "refs.log.gz")
-	key, err := filepath.Abs(path)
+	// Ask the implementation for the key instead of re-deriving it: the key is
+	// case-folded on Windows, and a temp path there carries an upper-case 8.3
+	// component (C:\Users\RUNNER~1\...), so a hand-rolled Abs+Clean lookup
+	// misses a registry entry that does exist.
+	key, err := registryKey(path)
 	if err != nil {
-		t.Fatalf("resolve path: %v", err)
+		t.Fatalf("registry key for %q: %v", path, err)
 	}
-	key = filepath.Clean(key)
 
 	entry := func() *sharedStream {
 		streamRegistry.mu.Lock()
@@ -1081,8 +1084,12 @@ func TestOpenAppendNoneIndependentHandles(t *testing.T) {
 	if _, ok := w2.(*appendWriter); !ok {
 		t.Errorf("CodecNone second open returned %T, want *appendWriter (independent handle)", w2)
 	}
+	key, err := registryKey(path)
+	if err != nil {
+		t.Fatalf("registry key for %q: %v", path, err)
+	}
 	streamRegistry.mu.Lock()
-	_, inRegistry := streamRegistry.m[path]
+	_, inRegistry := streamRegistry.m[key]
 	streamRegistry.mu.Unlock()
 	if inRegistry {
 		t.Errorf("CodecNone registered its path in the shared-stream registry, want none (compat mode has no shared encoder)")

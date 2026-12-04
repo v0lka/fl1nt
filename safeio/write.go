@@ -410,12 +410,16 @@ func MkdirAllRealWithin(root, dir string, perm fs.FileMode) error {
 		// A component that exists but is not a directory (a plain file, or a
 		// link to one) is the documented ErrNotDirectory failure. Strict
 		// resolution surfaces it as a pathutil error before any mkdir runs, so
-		// classify it here: checkComponentsWithin walks the component chain
-		// with Lstat and reports the same typed errors the mkdir path produces
-		// (ErrNotDirectory, or SymlinkError for a link that cannot be followed
-		// inside the boundary), returning nil when nothing is diagnosable so
-		// the resolution error is reported as-is.
-		if serr := checkComponentsWithin(boundary, dir); serr != nil {
+		// classify it here: checkComponentsWithin walks dir's component chain
+		// below the caller's own spelling of root with Lstat and reports the
+		// same typed errors the mkdir path produces (ErrNotDirectory, or
+		// SymlinkError for a link that cannot be followed inside the
+		// boundary), returning nil when nothing is diagnosable so the
+		// resolution error is reported as-is. The walk starts at the caller's
+		// spelling rather than at the resolved boundary: an alias above root
+		// (macOS's /var -> /private/var) would otherwise make every component
+		// look like an escape.
+		if serr := checkComponentsWithin(boundary, root, dir); serr != nil {
 			return serr
 		}
 		return err
@@ -454,9 +458,8 @@ func MkdirAllRealWithin(root, dir string, perm fs.FileMode) error {
 // resolved away; os.Root then refuses any link that would leave the boundary,
 // per component, at creation time.
 func createRealDirsWithin(boundary, land, display string, perm fs.FileMode) error {
-	rel, err := filepath.Rel(boundary, land)
-	if err != nil || filepath.IsAbs(rel) || rel == ".." ||
-		strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+	rel, ok := relativeWithin(boundary, land)
+	if !ok {
 		return &SymlinkError{Path: display}
 	}
 	root, err := os.OpenRoot(boundary)
@@ -479,23 +482,39 @@ func createRealDirsWithin(boundary, land, display string, perm fs.FileMode) erro
 // becomes ErrNotDirectory, an escaped/unresolvable link becomes a
 // *SymlinkError, and a real failure (permission, disk full) passes through.
 func classifyRootMkdirError(boundary, land, display string, err error) error {
-	if serr := checkComponentsWithin(boundary, land); serr != nil {
+	if serr := checkComponentsWithin(boundary, boundary, land); serr != nil {
 		return serr
 	}
 	return err
 }
 
-// checkComponentsWithin walks land's components below boundary with Lstat and
+// checkComponentsWithin walks path's components below walkFrom with Lstat and
 // reports the documented typed error when one is a link that cannot be
-// followed inside the boundary, or a non-directory. It returns nil when the
+// followed inside boundary, or a non-directory. It returns nil when the
 // components look benign, meaning the failure must be reported as-is.
-func checkComponentsWithin(boundary, land string) error {
-	rel, rerr := filepath.Rel(boundary, land)
-	if rerr != nil || filepath.IsAbs(rel) || rel == ".." ||
-		strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return &SymlinkError{Path: land}
+//
+// walkFrom and boundary are not interchangeable: boundary is RESOLVED, while
+// path may be the caller's raw spelling. An alias ABOVE the anchor — macOS's
+// /var -> /private/var, or an operator-moved agent directory still reached
+// through its old name — makes the two diverge above the boundary, where no
+// containment decision is being made. Deriving the chain from the resolved
+// boundary in that case would start at ".." and report a plain-file component
+// as an escape. The chain therefore follows the caller's own spelling when it
+// is usable; the resolved boundary stays what a link's target is measured
+// against.
+func checkComponentsWithin(boundary, walkFrom, path string) error {
+	base := walkFrom
+	rel, ok := relativeWithin(base, path)
+	if !ok && walkFrom != boundary {
+		// The caller spelled path through the resolved tree rather than
+		// through walkFrom; the boundary is then the usable anchor.
+		base = boundary
+		rel, ok = relativeWithin(base, path)
 	}
-	cur := boundary
+	if !ok {
+		return &SymlinkError{Path: path}
+	}
+	cur := base
 	for _, comp := range strings.Split(rel, string(os.PathSeparator)) {
 		if comp == "" || comp == "." {
 			continue
@@ -535,4 +554,16 @@ func checkComponentsWithin(boundary, land string) error {
 		}
 	}
 	return nil
+}
+
+// relativeWithin returns path's spelling relative to base when path is
+// lexically at or below base, and false when it is not (a different volume, an
+// absolute result, or a walk that climbs above base).
+func relativeWithin(base, path string) (string, bool) {
+	rel, err := filepath.Rel(base, path)
+	if err != nil || filepath.IsAbs(rel) || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	return rel, true
 }

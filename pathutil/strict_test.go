@@ -54,13 +54,50 @@ func TestResolveExistingPrefixStrict_ReportsDegradation(t *testing.T) {
 // the longest existing prefix without an error.
 func TestResolveExistingPrefixStrict_MissingTailIsNotAnError(t *testing.T) {
 	root := t.TempDir()
-	want := filepath.Join(root, "missing", "deeper", "file.txt")
+	// The EXISTING prefix is resolved, so the expectation is the resolved
+	// root. t.TempDir() is not always spelled the way the OS resolves it: on
+	// macOS it lives under /var (a link to /private/var) and on Windows it
+	// carries the runner's 8.3 short spelling (RUNNER~1 -> runneradmin).
+	// Demanding the caller's raw spelling back would assert that resolution
+	// does nothing at all, which is the opposite of this function's contract.
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", root, err)
+	}
+	want := filepath.Join(resolvedRoot, "missing", "deeper", "file.txt")
 	got, err := ResolveExistingPrefixStrict(want)
 	if err != nil {
 		t.Fatalf("ResolveExistingPrefixStrict(%q) error = %v; want nil", want, err)
 	}
 	if got != want {
 		t.Fatalf("ResolveExistingPrefixStrict(%q) = %q; want %q", want, got, want)
+	}
+}
+
+// TestResolveExistingPrefixStrict_MissingTailUnderSymlinkedAncestor pins the
+// same case without depending on how the platform happens to spell a temp
+// directory: the existing prefix is canonicalized (that is what the strict form
+// is for) and the missing tail is joined verbatim. An alias above the anchor
+// must not be mistaken for a degradation of the caller's spelling.
+func TestResolveExistingPrefixStrict_MissingTailUnderSymlinkedAncestor(t *testing.T) {
+	realParent := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(realParent, alias); err != nil {
+		t.Skipf("cannot create a symlink on this platform, skipping the aliased-ancestor case: %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(realParent)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", realParent, err)
+	}
+
+	spelled := filepath.Join(alias, "missing", "deeper", "file.txt")
+	got, err := ResolveExistingPrefixStrict(spelled)
+	if err != nil {
+		t.Fatalf("ResolveExistingPrefixStrict(%q) error = %v; want nil", spelled, err)
+	}
+	want := filepath.Join(resolved, "missing", "deeper", "file.txt")
+	if got != want {
+		t.Fatalf("ResolveExistingPrefixStrict(%q) = %q; want %q (existing prefix resolved, missing tail verbatim)", spelled, got, want)
 	}
 }
 
