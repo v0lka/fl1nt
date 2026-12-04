@@ -34,6 +34,10 @@ Two standing criteria gate every change:
 
 Code agent guidance lives in [AGENTS.md](AGENTS.md). Formal specifications live in [specs/](specs/) — start at [specs/INDEX.md](specs/INDEX.md). Prose guides with runnable examples live in [docs/](docs/README.md). The security policy lives in [SECURITY.md](SECURITY.md).
 
+## Examples
+
+Runnable, end-to-end examples for every primitive live in [`examples/`](examples/README.md). Each numbered directory is a standalone Go module ordered from "hello, router" to a full mini-agent; they run offline by default (in-process fake endpoints) and accept `-live` where a real provider applies. Build or run them all with `make -C examples build` / `make -C examples run`.
+
 ## Cross-repository development workspace
 
 Cross-repository development cycles run in a local workspace owned by the cycle, not by this repository: the gitignored `go.work` that wires several checkouts together sits at that cycle's root checkout, while every `go.mod` still pins published commits as the source of truth. A `go.work` file must never exist in this repository — the checkout here always builds standalone. Rationale in [specs/decisions/001](specs/decisions/001-consumer-agnostic-boundary.md).
