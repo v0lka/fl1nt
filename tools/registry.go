@@ -24,6 +24,10 @@ import (
 //     ConfirmFunc is set, the call is DENIED (fail-closed) — mutating tools
 //     never execute silently without an explicit confirmation channel or an
 //     explicit policy override.
+//   - Any value outside the closed policy set (see [ToolPolicy]): treated as
+//     PolicyUserConfirm — the same fail-closed confirmation funnel — so an
+//     unknown policy (a typo, an untyped conversion, a constant from a newer
+//     version) can never execute a tool unguarded.
 //
 // Hosts that implement their own enforcement layer on top (like a wrapping
 // registry that shadows Execute) are unaffected as long as they do not route
@@ -82,7 +86,15 @@ func (r *ToolRegistry) SetConfirmFunc(fn ConfirmFunc) {
 // SetPolicyOverride sets an explicit per-tool policy that takes precedence
 // over the tool's own DefaultPolicy(). Use this to deliberately relax
 // (e.g. PolicyAlwaysAllow for bash_exec in CI) or tighten a tool's policy.
+//
+// A value outside the defined policy set (see [ToolPolicy.Valid]) is stored as
+// [PolicyUserConfirm]: an unknown override requires confirmation instead of
+// silently selecting whichever branch a dispatch switch happens to fall
+// through to.
 func (r *ToolRegistry) SetPolicyOverride(name string, policy ToolPolicy) {
+	if !policy.Valid() {
+		policy = PolicyUserConfirm
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.policyOverrides[name] = policy
@@ -299,7 +311,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, input json.RawM
 	case PolicyUserConfirm:
 		return r.confirmAndExecute(ctx, tool, name, input, JudgeOutcome{Severity: JudgeSeverityHard})
 
-	default: // PolicyAlwaysAllow
+	case PolicyAlwaysAllow:
 		// Tool-specific safety judge: when an always-allowed tool implements
 		// ToolJudger and flags the call, escalate to user confirmation
 		// (which fail-closes to deny if no ConfirmFunc is configured).
@@ -309,6 +321,13 @@ func (r *ToolRegistry) Execute(ctx context.Context, name string, input json.RawM
 			}
 		}
 		return tool.Execute(ctx, input)
+
+	default:
+		// Fail closed on an unknown policy value (a typo, an untyped
+		// conversion, a constant defined by a newer version): require
+		// confirmation through the same funnel as PolicyUserConfirm instead
+		// of falling through to unguarded execution.
+		return r.confirmAndExecute(ctx, tool, name, input, JudgeOutcome{Severity: JudgeSeverityHard})
 	}
 }
 
@@ -339,7 +358,9 @@ func (r *ToolRegistry) ValidateInput(name string, input json.RawMessage) error {
 // confirmAndExecute requests user confirmation before executing a tool.
 // The judge outcome supplies the escalation's reason prose, severity, and
 // reason code threaded into the ConfirmationRequest; plain PolicyUserConfirm
-// gates pass a zero-reason hard outcome (no judge classified them).
+// gates pass a zero-reason hard outcome (no judge classified them), and an
+// unknown policy value is routed here for the same reason — confirmation is
+// the fail-closed fallback for anything the policy switch does not recognise.
 // FAIL-CLOSED: if no ConfirmFunc is configured, the call is denied with an
 // actionable error instead of executing silently.
 func (r *ToolRegistry) confirmAndExecute(ctx context.Context, tool Tool, name string, input json.RawMessage, outcome JudgeOutcome) (ToolResult, error) {

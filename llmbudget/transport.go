@@ -73,8 +73,9 @@ type TransportOptions struct {
 // that carries no deadline of its own with the resolver's budget — the
 // stalled-upstream invariant (load-bearing properties: always-arm, never-
 // trained provider-level key, service-call pass-through, honest own-expiry,
-// deadline outliving RoundTrip). The armed
-// context and any buffered body ride on a clone.
+// deadline outliving RoundTrip). The armed context and the inspected body ride
+// on a clone — buffered when it fits budgetBodyPeekBytes, streamed through
+// otherwise.
 type Transport struct {
 	base      http.RoundTripper
 	opts      TransportOptions
@@ -124,17 +125,41 @@ func (tr *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	bodyHad := req.Body != nil
-	body, err := readBody(req)
+	peek, fits, rest, err := tr.peekBody(req.Context(), req.Body)
 	if err != nil {
 		return nil, err
 	}
-	model, ok := ExtractModel(tr.opts.Wire, req.URL, body)
+	// Only a body that fit the inspection cap is inspected for its model: an
+	// oversized body is piped through unbuffered, so the provider-level key
+	// (never trained, resolves to warmup) prices it against the cap it could
+	// read, not against a size it never measured.
+	bodyBytes := len(peek)
+	var (
+		model string
+		ok    bool
+	)
+	if fits {
+		model, ok = ExtractModel(tr.opts.Wire, req.URL, peek)
+	} else {
+		bodyBytes = budgetBodyPeekBytes
+		// A streamed body is priced at the peek cap — unless the caller
+		// declared its length (ContentLength > 0, i.e. not chunked), which
+		// sizes the request honestly without buffering a byte of it. The model
+		// stays unknown either way, so the key remains the never-trained
+		// provider-level one.
+		if cl := req.ContentLength; cl > int64(bodyBytes) {
+			if cl > maxPricedBodyBytes {
+				cl = maxPricedBodyBytes
+			}
+			bodyBytes = int(cl)
+		}
+	}
 	key := tr.budgetKey(model, ok)
 	ov := tr.overridesFor(model, ok)
 	budget := tr.opts.Table.ResolveDeadline(ResolverInput{
 		Class:                  tr.opts.Class,
 		Key:                    key,
-		BodyBytes:              len(body),
+		BodyBytes:              bodyBytes,
 		OutputLimit:            ov.OutputLimit,
 		PerModelRequestTimeout: ov.RequestTimeout,
 		GlobalRequestTimeout:   tr.opts.GlobalRequestTimeout,
@@ -150,22 +175,38 @@ func (tr *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	armedCtx, cancel := context.WithTimeout(parent, budget)
 	armed := req.Clone(armedCtx)
 	if bodyHad {
-		armed.Body = io.NopCloser(bytes.NewReader(body))
-		armed.GetBody = func() (io.ReadCloser, error) {
-			return io.NopCloser(bytes.NewReader(body)), nil
+		if fits {
+			armed.Body = io.NopCloser(bytes.NewReader(peek))
+			armed.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(peek)), nil
+			}
+		} else {
+			// The inspected head replays ahead of the untouched remainder, so
+			// the base transport sees the exact original stream: only the READ
+			// is split, the content is unchanged. The caller's GetBody
+			// therefore stays valid and is deliberately kept (it rides over
+			// from the clone). net/http consults it to decide that a
+			// body-bearing request is replayable, so clearing it would stop a
+			// POST from being retried after a reset reused connection, and it
+			// is also how a 307/308 redirect re-sends the body — both of which
+			// worked while the old code buffered every body.
+			armed.Body = &prefixReadCloser{Reader: io.MultiReader(bytes.NewReader(peek), rest), Closer: rest}
 		}
 	}
 
 	start := time.Now()
 	resp, err := tr.base.RoundTrip(armed)
 	if err != nil {
+		// The own-expiry verdict must be taken before cancel() flips the armed
+		// context to Canceled.
+		own := isOwnExpiry(armedCtx, parent, err)
 		cancel()
-		if isOwnExpiry(parent, err) {
+		if own {
 			tr.escalate(key, budget)
 			// Chains context.DeadlineExceeded (%w), so the caller's
 			// transient-network classification still retries under a fresh
 			// budget (ADR-004 D9).
-			return nil, fmt.Errorf("adaptive request budget exhausted: %s armed for %q (%s): %w", budget, key, ownBudgetExpiryMarker, err)
+			return nil, ownExpiryError(budget, key, err)
 		}
 		return nil, err
 	}
@@ -185,7 +226,10 @@ func (tr *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp.Body = &budgetBody{
 		ReadCloser: resp.Body,
 		cancel:     cancel,
+		armed:      armedCtx,
 		parent:     parent,
+		budget:     budget,
+		key:        key,
 		escalate: func() {
 			tr.escalate(key, budget)
 		},
@@ -247,7 +291,10 @@ func (b *recordingBody) Close() error {
 type budgetBody struct {
 	io.ReadCloser
 	cancel   context.CancelFunc
+	armed    context.Context // the context.WithTimeout product whose expiry is ours
 	parent   context.Context
+	budget   time.Duration
+	key      string
 	escalate func()
 	once     sync.Once
 	rec      *AttemptRecorder
@@ -257,6 +304,7 @@ type budgetBody struct {
 func (b *budgetBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	if err != nil {
+		err = b.own(err)
 		b.finish(err)
 	}
 	return n, err
@@ -268,12 +316,24 @@ func (b *budgetBody) Close() error {
 	return err
 }
 
-// finish ends the request's budget exactly once: a non-EOF error chaining
-// context.DeadlineExceeded while the parent is alive escalates; the duration
-// is reported only on a cleanly-ended body (a retried attempt overwrites).
+// own converts a body-read error into this transport's own-budget-expiry
+// error when (and only when) the armed deadline itself expired: the wrapped
+// error keeps the (n, err) Read contract and carries the stable marker, so
+// IsOwnBudgetExpiry reports a budget death rather than a provider abort.
+func (b *budgetBody) own(err error) error {
+	if err == nil || errors.Is(err, io.EOF) || !isOwnExpiry(b.armed, b.parent, err) {
+		return err
+	}
+	return ownExpiryError(b.budget, b.key, err)
+}
+
+// finish ends the request's budget exactly once: an own-budget-expiry error
+// escalates (the once keeps the latch single-shot even on a Read/Close race);
+// the duration is reported only on a cleanly-ended body (a retried attempt
+// overwrites).
 func (b *budgetBody) finish(err error) {
 	b.once.Do(func() {
-		if err != nil && !errors.Is(err, io.EOF) && isOwnExpiry(b.parent, err) {
+		if IsOwnBudgetExpiry(err) {
 			b.escalate()
 		}
 		if b.rec != nil {
@@ -284,9 +344,24 @@ func (b *budgetBody) finish(err error) {
 }
 
 // isOwnExpiry reports whether err is the deadline this transport armed: the
-// exceeded deadline must chain AND the caller's context must still be alive.
-func isOwnExpiry(parent context.Context, err error) bool {
-	return err != nil && errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil
+// exceeded deadline must chain, the ARMED context (the context.WithTimeout
+// product) must be the one that expired, and the caller's context must still
+// be alive. A DeadlineExceeded raised while the armed context is live belongs
+// to the provider or the base transport — someone else's timeout, which must
+// not escalate.
+func isOwnExpiry(armed, parent context.Context, err error) bool {
+	return err != nil &&
+		errors.Is(err, context.DeadlineExceeded) &&
+		armed != nil && errors.Is(armed.Err(), context.DeadlineExceeded) &&
+		(parent == nil || parent.Err() == nil)
+}
+
+// ownExpiryError wraps err as this transport's own-budget-expiry error. It is
+// the single producer of the wrapper's message: ownBudgetExpiryMarker and the
+// format string are the classification seam, so every path (RoundTrip failure
+// and body-phase failure alike) must go through here.
+func ownExpiryError(budget time.Duration, key string, err error) error {
+	return fmt.Errorf("adaptive request budget exhausted: %s armed for %q (%s): %w", budget, key, ownBudgetExpiryMarker, err)
 }
 
 // ownBudgetExpiryMarker is the stable signature of this transport's
@@ -355,23 +430,109 @@ func (tr *Transport) logBudgetChange(key string, budget time.Duration) {
 	}
 }
 
-// readBody buffers the request body for wire inspection and closes the
-// original; the buffered bytes replay onto the armed clone, leaving the
-// handed request exactly as the RoundTripper contract permits. An unreadable
-// body is a hard error — it could not be forwarded intact anyway.
-func readBody(req *http.Request) ([]byte, error) {
-	if req.Body == nil {
-		return nil, nil
+// budgetBodyPeekBytes bounds how much of an outbound request body the
+// transport buffers for wire inspection: bodies up to this size are read,
+// inspected for the model field and replayed from memory; a larger body is
+// forwarded as a stream that is never held in RAM. Such a request is priced at
+// the peek cap, or at the length the caller declared (ContentLength) when that
+// is larger — see maxPricedBodyBytes.
+const budgetBodyPeekBytes = 1 << 20
+
+// maxPricedBodyBytes clamps the declared ContentLength used to price a streamed
+// body, so the conversion to int is safe on 32-bit builds and a bogus declared
+// length cannot inflate a budget without bound.
+const maxPricedBodyBytes = 1 << 30
+
+// provisionalBudget is the deadline that covers the request-body inspection:
+// the caller's global fixed timeout when one is configured, else the
+// resolver's answer for a body of unknown (zero) size under the provider-level
+// key. Without it a body reader that blocks would hang RoundTrip before any
+// budget exists.
+func (tr *Transport) provisionalBudget() time.Duration {
+	if tr.opts.GlobalRequestTimeout > 0 {
+		return tr.opts.GlobalRequestTimeout
 	}
-	data, err := io.ReadAll(req.Body)
-	closeErr := req.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("llmbudget: buffering request body: %w", err)
+	return tr.opts.Table.ResolveDeadline(ResolverInput{
+		Class:           tr.opts.Class,
+		Key:             tr.budgetKey("", false),
+		BodyBytes:       0,
+		AdaptiveEnabled: true,
+	})
+}
+
+// prefixReadCloser replays already-inspected bytes ahead of the untouched
+// remainder of a request body, closing the original reader on Close.
+type prefixReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
+// peekBody reads at most budgetBodyPeekBytes+1 bytes of the request body and
+// closes it once the whole body has been consumed. fits reports whether the
+// body ended inside the cap; when it did not, rest is the still-open remainder
+// so the caller can hand the base transport the exact original stream.
+//
+// The read runs under the provisional deadline: a watchdog goroutine closes
+// the body when that deadline expires (closing unblocks a stalled Read), and
+// the goroutine is joined before returning, so neither a hung reader nor a
+// leaked goroutine outlives the call. An unreadable body is a hard error — it
+// could not be forwarded intact anyway.
+func (tr *Transport) peekBody(parent context.Context, body io.ReadCloser) (peeked []byte, fits bool, rest io.ReadCloser, err error) {
+	if body == nil {
+		return nil, true, nil, nil
 	}
-	if closeErr != nil {
-		return nil, fmt.Errorf("llmbudget: closing buffered request body: %w", closeErr)
+	provisional := tr.provisionalBudget()
+	pctx, pcancel := context.WithTimeout(parent, provisional)
+	defer pcancel()
+
+	// One close shared by both racers: the watchdog and the normal path must
+	// never close the reader twice.
+	var (
+		closeOnce sync.Once
+		closeErr  error
+	)
+	closeBody := func() {
+		closeOnce.Do(func() { closeErr = body.Close() })
 	}
-	return data, nil
+
+	readDone := make(chan struct{})
+	var watchdog sync.WaitGroup
+	watchdog.Add(1)
+	go func() {
+		defer watchdog.Done()
+		select {
+		case <-pctx.Done():
+			closeBody()
+		case <-readDone:
+		}
+	}()
+
+	peeked, readErr := io.ReadAll(io.LimitReader(body, budgetBodyPeekBytes+1))
+	close(readDone)
+	watchdog.Wait()
+
+	// A provisional-deadline (or caller-cancellation) kill is the diagnosis;
+	// the read error it provokes is only the symptom.
+	if cause := pctx.Err(); cause != nil {
+		closeBody()
+		if errors.Is(cause, context.DeadlineExceeded) {
+			return nil, false, nil, fmt.Errorf("llmbudget: request body inspection exceeded the provisional %s deadline: %w", provisional, cause)
+		}
+		return nil, false, nil, fmt.Errorf("llmbudget: reading request body: %w", cause)
+	}
+	if readErr != nil {
+		closeBody()
+		return nil, false, nil, fmt.Errorf("llmbudget: buffering request body: %w", readErr)
+	}
+	if len(peeked) <= budgetBodyPeekBytes {
+		closeBody()
+		if closeErr != nil {
+			return nil, false, nil, fmt.Errorf("llmbudget: closing buffered request body: %w", closeErr)
+		}
+		return peeked, true, nil, nil
+	}
+	// Oversized: the body stays open — the remainder is the rest of the stream.
+	return peeked, false, body, nil
 }
 
 // ExtractModel pulls the model name out of one outbound request per the wire

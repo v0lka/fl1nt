@@ -551,6 +551,12 @@ func convertToResponsesInput(messages []Message, logger *slog.Logger, mapping *t
 // mapping adapts each tool name to the endpoint-legal wire spelling (see
 // toolname.go): the Responses API enforces ^[a-zA-Z0-9_-]{1,64}$ on
 // tools[].name, and an MCP-provided dotted name would fail the whole request.
+//
+// A tool is sent with strict function calling unless its schema declares a
+// free-form object (batch's calls[].input, e2s_step's action.args and
+// state_patch). Strict mode enumerates every member up front, so for such a
+// field the decoder can only produce the empty object the normalizer emits; the
+// tool therefore travels non-strict, exactly as it does over Chat Completions.
 func convertToResponsesTools(tools []ToolDefinition, mapping *toolNameMapping) []responses.ToolUnionParam {
 	result := make([]responses.ToolUnionParam, 0, len(tools))
 	for _, tool := range tools {
@@ -563,16 +569,23 @@ func convertToResponsesTools(tools []ToolDefinition, mapping *toolNameMapping) [
 		// missing_required_parameter — while the same toolset works on the
 		// Chat protocol, which installs exactly this default.
 		params := defaultObjectSchema()
+		// strict stays on for the catalog's ordinary tools. A tool whose schema
+		// contains a free-form object is sent non-strict instead: strict mode
+		// cannot describe an object with unknown members, and the constrained
+		// decoder then emits {} for that field — see sanitizeToolSchemaForResponses.
+		strict := true
 		if len(tool.InputSchema) > 0 {
-			sanitized := SanitizeSchemaForOpenAI(tool.InputSchema)
+			sanitized, toolStrict := sanitizeToolSchemaForResponses(tool.InputSchema)
+			strict = toolStrict
 			if err := json.Unmarshal(sanitized, &params); err != nil {
 				params = defaultObjectSchema()
+				strict = true
 			}
 		}
 		result = append(result, responses.ToolParamOfFunction(
 			mapping.wireFor(tool.Name),
 			params,
-			true,
+			strict,
 		))
 		// Set description on the just-created tool
 		if tool.Description != "" {

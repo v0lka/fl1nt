@@ -10,7 +10,7 @@ Discovery, parsing, and serving of Agent Skills following the open agentskills.i
 - `skills/parser.go` — `ParseSkill`, `ParseError`, frontmatter parsing and validation
 - `skills/types.go` — `Skill`, `SkillMetadata`, `SkillDescriptor`, `Descriptor`, `AllowedToolList`
 - `skills/tool.go` — `ReadSkillResourceTool`/`NewReadSkillResourceTool`, `SkillPathResolver`
-- `pathutil/pathutil.go` — `IsWithinPath`, `ResolveExistingPrefix` (used by `SafeResolvePath`)
+- `pathutil/pathutil.go` — `IsWithinPath`, `ResolveExistingPrefixStrict` (used by `SafeResolvePath`)
 - `tools/root.go` — `IsWithinRoot`, `CaseInsensitivePathsFrom` (case-aware containment used by `SafeResolvePath`)
 
 ## Core Types
@@ -70,7 +70,7 @@ A `SKILL.md` is YAML frontmatter (delimited by `---`) followed by a markdown bod
 | `description` | Required. At most 1024 bytes (`len()`, so multibyte UTF-8 counts per byte). |
 | `compatibility` | At most 500 bytes (same byte-count rule as `description`). |
 
-A skill whose `name` does not match its parent directory name is rejected.
+A skill whose `name` does not match its parent directory name is rejected. A missing opening or closing `---` frontmatter delimiter is a parse error (`*ParseError`). The opening delimiter must be the document's first line — an optional UTF-8 BOM and at most one leading blank line may precede it, so leading text is never silently dropped. Each delimiter must occupy a whole line: `---`, optional spaces/tabs (invisible trailing whitespace, which HEAD tolerated), an optional `\r`, then `\n` (a closing delimiter at end-of-string with an empty body is also accepted); `---junk` is therefore rejected, and `---` inside a YAML string value is not mistaken for a delimiter. The frontmatter splitter is a deliberate copy of the `agents` parser's (the packages must not import each other) and the two copies are kept in sync by hand.
 
 ## SafeResolvePath
 
@@ -78,7 +78,7 @@ A skill whose `name` does not match its parent directory name is rejected.
 
 1. Cleans `baseDir`; if `baseDir` itself is a symlink, resolves it (an ancestor link of the base, such as macOS `/var → /private/var`, is not rewritten here — only a base that is itself a link is dereferenced).
 2. Joins and cleans the relative path against that (possibly resolved) base.
-3. Resolves symlinks in the joined path to their real filesystem paths through the longest existing prefix (`pathutil.ResolveExistingPrefix`), so partially-existing paths are still symlink-checked — no textual-only fallback. This step DOES resolve every existing symlink component of the result, ancestors included, and the resolved path is what the function returns.
+3. Resolves symlinks in the joined path to their real filesystem paths through the longest existing prefix, STRICTLY (`pathutil.ResolveExistingPrefixStrict`), so partially-existing paths are still symlink-checked — no textual-only fallback — and a prefix that cannot be inspected (permission denied, I/O error) fails the call instead of being containment-checked in an unverified spelling. This step DOES resolve every existing symlink component of the result, ancestors included, and the resolved path is what the function returns.
 4. Verifies the resolved path is within the base via the case-sensitivity-aware `tools.IsWithinRoot(ctx, base, abs)` when `ctx` is non-nil (session flag from `tools.CaseInsensitivePathsFrom`); with a nil `ctx` it falls back to `pathutil.IsWithinPath`. Both containment primitives resolve symlinks on both sides themselves, so the boundary is compared in resolved form. Returns an error if it escapes.
 
 ## ReadSkillResourceTool
@@ -93,7 +93,7 @@ A skill whose `name` does not match its parent directory name is rejected.
 - `Scan` follows directory symlinks.
 - A skill's `name` must match its parent directory name.
 - `List()` returns only lightweight descriptors (~100 tokens); `Get()` returns the full body.
-- `SafeResolvePath` returns a fully symlink-resolved real path (longest existing prefix) and always verifies its containment against the base (via the case-sensitivity-aware `tools.IsWithinRoot` when a context is supplied, `pathutil.IsWithinPath` otherwise); ancestor links are left as written only when the base path itself is being formed, never in the returned path.
+- `SafeResolvePath` returns a fully symlink-resolved real path (longest existing prefix, resolved strictly — an uninspectable prefix is an error) and always verifies its containment against the base (via the case-sensitivity-aware `tools.IsWithinRoot` when a context is supplied, `pathutil.IsWithinPath` otherwise); ancestor links are left as written only when the base path itself is being formed, never in the returned path.
 
 ## Configuration
 

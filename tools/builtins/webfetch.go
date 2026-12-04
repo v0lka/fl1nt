@@ -73,8 +73,78 @@ func newSSRFSafeTransport(base *http.Transport) *http.Transport {
 		Control:   ssrfSafeControl,
 	}
 	t.DialContext = dialer.DialContext
+	// A base transport may carry its own TLS dial hooks, which net/http
+	// prefers over DialContext for every HTTPS request (and which make it
+	// ignore TLSClientConfig entirely). Keep the operator's dialer but apply
+	// the same private-address guard to the connection it produces, so the
+	// SSRF protection is not silently absent on that path.
+	guardInheritedTLSDialers(t)
 
 	return t
+}
+
+// guardInheritedTLSDialers wraps a transport's inherited DialTLSContext/DialTLS
+// hooks with the dial-time private/reserved-address check. Per
+// net/http.Transport's contract, when DialTLSContext (or the deprecated
+// DialTLS) is set it is used for HTTPS requests and Dial/DialContext — and
+// therefore ssrfSafeControl — are not; a caller-supplied TLS dialer would
+// otherwise bypass the SSRF floor entirely while the client is documented as
+// SSRF-safe.
+func guardInheritedTLSDialers(t *http.Transport) {
+	if orig := t.DialTLSContext; orig != nil {
+		t.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := orig(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if err := ssrfGuardConn(conn); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+			return conn, nil
+		}
+	}
+	// Deprecated but still honored by net/http when DialTLSContext is unset;
+	// leaving it unwrapped would be the same SSRF bypass on that path.
+	if orig := t.DialTLS; orig != nil { //nolint:staticcheck // see above
+		t.DialTLS = func(network, addr string) (net.Conn, error) { //nolint:staticcheck // deprecated hook still honored when DialTLSContext is nil
+			conn, err := orig(network, addr)
+			if err != nil {
+				return nil, err
+			}
+			if err := ssrfGuardConn(conn); err != nil {
+				_ = conn.Close()
+				return nil, err
+			}
+			return conn, nil
+		}
+	}
+}
+
+// ssrfGuardConn applies ssrfSafeControl's policy to an already-dialed
+// connection. The remote address is authoritative: it is the address the
+// dialer actually connected to, so a DNS-rebinding host cannot present a
+// public name here.
+func ssrfGuardConn(conn net.Conn) error {
+	if privateNetworksInitErr != nil {
+		return fmt.Errorf("SSRF protection unavailable: %w", privateNetworksInitErr)
+	}
+	ra := conn.RemoteAddr()
+	if ra == nil {
+		return errors.New("SSRF guard: dialed connection has no remote address")
+	}
+	host, _, err := net.SplitHostPort(ra.String())
+	if err != nil {
+		return fmt.Errorf("SSRF guard: invalid remote address %q: %w", ra.String(), err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("SSRF guard: remote address %q is not a literal IP address", host)
+	}
+	if isPrivateIP(ip) {
+		return fmt.Errorf("private/reserved address refused: %s", ip)
+	}
+	return nil
 }
 
 // NewWebFetchTool creates a new WebFetchTool with specified limits.

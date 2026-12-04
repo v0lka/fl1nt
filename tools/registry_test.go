@@ -623,3 +623,166 @@ func TestRegistryValidateInput(t *testing.T) {
 		t.Fatalf("disabled validation must fail open, got %v", err)
 	}
 }
+
+// --- Closed policy set: an unknown ToolPolicy value fails closed ---
+
+// unknownPolicies are numeric values outside the closed ToolPolicy set: a
+// negative value, the first index past PolicyUserConfirm, and arbitrary values
+// standing in for a typo or a constant from a newer version.
+var unknownPolicies = []ToolPolicy{-1, 3, 42, 1 << 10}
+
+// TestToolPolicy_Valid pins the closed policy set: only the three declared
+// constants are valid, every other value is not.
+func TestToolPolicy_Valid(t *testing.T) {
+	for _, p := range []ToolPolicy{PolicyAlwaysAllow, PolicyAlwaysDeny, PolicyUserConfirm} {
+		if !p.Valid() {
+			t.Errorf("ToolPolicy(%d).Valid() = false, want true", int(p))
+		}
+	}
+	for _, p := range unknownPolicies {
+		if p.Valid() {
+			t.Errorf("ToolPolicy(%d).Valid() = true, want false", int(p))
+		}
+	}
+}
+
+// TestExecute_UnknownDefaultPolicy_FailClosed pins the fail-closed handling of
+// an out-of-range DefaultPolicy: the call is routed through the confirmation
+// funnel (DENIED here, as no ConfirmFunc is configured) and never falls through
+// to unguarded execution.
+func TestExecute_UnknownDefaultPolicy_FailClosed(t *testing.T) {
+	for _, policy := range unknownPolicies {
+		reg := NewToolRegistry()
+		executed := false
+		tool := newMockToolWithPolicy("typo", "unknown default policy", policy)
+		tool.execFn = func(_ context.Context, _ json.RawMessage) (ToolResult, error) {
+			executed = true
+			return ToolResult{Content: "done"}, nil
+		}
+		reg.Register(tool)
+
+		res, err := reg.Execute(context.Background(), "typo", nil)
+		if err != nil {
+			t.Fatalf("ToolPolicy(%d): Execute = %v, want nil", int(policy), err)
+		}
+		if executed {
+			t.Fatalf("ToolPolicy(%d): tool executed unguarded, want the confirmation funnel", int(policy))
+		}
+		if !res.IsError {
+			t.Fatalf("ToolPolicy(%d): IsError = false, want true (fail-closed denial)", int(policy))
+		}
+		if !strings.Contains(res.Content, "no ConfirmFunc is configured") {
+			t.Errorf("ToolPolicy(%d): Content = %q, want the fail-closed denial message", int(policy), res.Content)
+		}
+	}
+}
+
+// TestExecute_UnknownPolicyOverride_FailClosed pins the same fail-closed
+// handling for a per-tool override: SetPolicyOverride clamps the unknown value
+// to PolicyUserConfirm, so the call never reaches tool.Execute without a
+// confirmation decision.
+func TestExecute_UnknownPolicyOverride_FailClosed(t *testing.T) {
+	reg := NewToolRegistry()
+	executed := false
+	tool := newMockToolWithPolicy("relaxed", "always allow by default", PolicyAlwaysAllow)
+	tool.execFn = func(_ context.Context, _ json.RawMessage) (ToolResult, error) {
+		executed = true
+		return ToolResult{Content: "done"}, nil
+	}
+	reg.Register(tool)
+	reg.SetPolicyOverride("relaxed", ToolPolicy(99))
+
+	reg.mu.RLock()
+	stored := reg.policyOverrides["relaxed"]
+	reg.mu.RUnlock()
+	if stored != PolicyUserConfirm {
+		t.Fatalf("SetPolicyOverride stored ToolPolicy(%d), want PolicyUserConfirm (clamped)", int(stored))
+	}
+
+	res, err := reg.Execute(context.Background(), "relaxed", nil)
+	if err != nil {
+		t.Fatalf("Execute = %v, want nil", err)
+	}
+	if executed {
+		t.Fatal("tool executed unguarded through an unknown override, want the confirmation funnel")
+	}
+	if !res.IsError || !strings.Contains(res.Content, "no ConfirmFunc is configured") {
+		t.Errorf("result = %+v, want the fail-closed denial message", res)
+	}
+}
+
+// TestExecute_UnknownPolicy_ConfirmFuncConsulted verifies an unknown policy is
+// escalated as a hard (never auto-resolvable) confirmation request carrying
+// the tool name, and that a denial keeps the tool from executing.
+func TestExecute_UnknownPolicy_ConfirmFuncConsulted(t *testing.T) {
+	reg := NewToolRegistry()
+	executed := false
+	tool := newMockToolWithPolicy("typo", "unknown default policy", ToolPolicy(7))
+	tool.execFn = func(_ context.Context, _ json.RawMessage) (ToolResult, error) {
+		executed = true
+		return ToolResult{Content: "done"}, nil
+	}
+	reg.Register(tool)
+
+	var gotReq ConfirmationRequest
+	reg.SetConfirmFunc(func(_ context.Context, req ConfirmationRequest) (ConfirmationResponse, error) {
+		gotReq = req
+		return ConfirmDeny, nil
+	})
+
+	res, err := reg.Execute(context.Background(), "typo", json.RawMessage(`{"x":1}`))
+	if err != nil {
+		t.Fatalf("Execute = %v, want nil", err)
+	}
+	if executed {
+		t.Fatal("tool executed after the user denied confirmation")
+	}
+	if gotReq.ToolName != "typo" {
+		t.Errorf("confirmation request tool name = %q, want %q", gotReq.ToolName, "typo")
+	}
+	if gotReq.JudgeSeverity != JudgeSeverityHard {
+		t.Errorf("confirmation request JudgeSeverity = %v, want %v (unknown policies default to hard)", gotReq.JudgeSeverity, JudgeSeverityHard)
+	}
+	if !res.IsError {
+		t.Errorf("IsError = false, want true after denial")
+	}
+}
+
+// TestExecute_ValidPolicies_Unchanged pins that the three declared policies
+// keep their documented behaviour now that PolicyAlwaysAllow is an explicit
+// case rather than the switch's default branch.
+func TestExecute_ValidPolicies_Unchanged(t *testing.T) {
+	tests := []struct {
+		name         string
+		policy       ToolPolicy
+		wantExecuted bool
+		wantErr      bool
+	}{
+		{name: "always allow executes directly", policy: PolicyAlwaysAllow, wantExecuted: true, wantErr: false},
+		{name: "always deny rejects", policy: PolicyAlwaysDeny, wantExecuted: false, wantErr: true},
+		{name: "user confirm denies without ConfirmFunc", policy: PolicyUserConfirm, wantExecuted: false, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := NewToolRegistry()
+			executed := false
+			tool := newMockToolWithPolicy("tool", tt.name, tt.policy)
+			tool.execFn = func(_ context.Context, _ json.RawMessage) (ToolResult, error) {
+				executed = true
+				return ToolResult{Content: "done"}, nil
+			}
+			reg.Register(tool)
+
+			res, err := reg.Execute(context.Background(), "tool", nil)
+			if err != nil {
+				t.Fatalf("Execute = %v, want nil", err)
+			}
+			if executed != tt.wantExecuted {
+				t.Errorf("executed = %v, want %v", executed, tt.wantExecuted)
+			}
+			if res.IsError != tt.wantErr {
+				t.Errorf("IsError = %v, want %v", res.IsError, tt.wantErr)
+			}
+		})
+	}
+}

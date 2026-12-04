@@ -45,8 +45,11 @@ needs to wrap the transport (a budget or pin transport layers above it).
   accepted, and a host is required.
 - Parse failures surface **only the underlying reason**, never the raw URL, so a
   proxy password cannot leak into logs or error payloads.
-- `MaskURL(raw)` renders a proxy URL safe for display (userinfo masked). It
-  never returns a secret, even for a scheme-less input.
+- `MaskURL(raw)` renders a proxy URL safe for display (the password is replaced
+  with `***`). It never returns a secret: a scheme-less input is masked too, and
+  an unparseable URL comes back as the fixed `[redacted proxy URL]` placeholder
+  rather than the raw spelling. `SetEnvVars` strips userinfo before exporting;
+  an unparseable URL is exported as an empty value, never raw.
 
 ## Bypass semantics
 

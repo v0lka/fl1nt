@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/v0lka/fl1nt/safeio"
 	"gopkg.in/yaml.v3"
@@ -54,36 +55,58 @@ func ParseSkill(skillMDPath, dirPath string) (*Skill, error) {
 	return skill, nil
 }
 
-// parseFrontmatter splits a SKILL.md into YAML frontmatter and markdown body.
-// Expects the content to start with "---" on its own line.
+// parseFrontmatter splits a SKILL.md into YAML frontmatter and a markdown
+// body. It is a deliberate copy of the agents package's frontmatter splitter
+// (the two packages must not import each other); the copies must be kept in
+// sync by hand.
+//
+// The opening delimiter must be the first line of the document — only an
+// optional UTF-8 BOM and at most one leading blank line may precede it. Both
+// delimiters must occupy a whole line: "---", optional spaces/tabs (invisible
+// trailing whitespace, tolerated for compatibility with documents that carry
+// it), an optional carriage return, then a newline (a closing delimiter at
+// end-of-string, with optional trailing whitespace and an empty body, is also
+// accepted). This rejects "---junk" and prevents arbitrary text before the
+// opening "---" from being silently dropped.
 func parseFrontmatter(content string) (*SkillMetadata, string, error) {
 	if content == "" {
 		return nil, "", errors.New("empty SKILL.md content")
 	}
 
-	// Find opening ---
-	rest := content
-	if rest != "" && rest[0] == '\n' {
-		rest = rest[1:]
+	// Only an optional UTF-8 BOM and at most one leading blank line may precede
+	// the opening delimiter; leading text is still rejected rather than silently
+	// dropped. A single blank first line is tolerated because it is invisible
+	// (editors and copy-paste add one) and HEAD accepted it.
+	doc := strings.TrimPrefix(content, "\ufeff")
+	if rest, ok := strings.CutPrefix(doc, "\r\n"); ok {
+		doc = rest
+	} else if rest, ok := strings.CutPrefix(doc, "\n"); ok {
+		doc = rest
 	}
 
-	// Match opening --- delimiter
-	idx := findFrontmatterDelim(rest)
-	if idx < 0 {
+	// allowEOF on the opener only changes which error a truncated "---" gets:
+	// a bare "---" at end-of-string is a valid opening line followed by a
+	// missing closer (the empty remainder fails the check below), so the file
+	// is reported as missing its closing delimiter rather than its opening.
+	openLen := delimiterLineLen(doc, true)
+	if openLen == 0 {
 		return nil, "", errors.New("missing opening --- frontmatter delimiter")
 	}
-	rest = rest[idx:]
+	rest := doc[openLen:]
 
-	// Find closing ---
-	endIdx := findFrontmatterDelim(rest)
+	endIdx := findClosingFrontmatterDelim(rest)
 	if endIdx < 0 {
 		return nil, "", errors.New("missing closing --- frontmatter delimiter")
 	}
 	yamlContent := rest[:endIdx]
-	body := rest[endIdx:]
+	body := rest[endIdx+delimiterLineLen(rest[endIdx:], true):]
 
-	// Trim leading whitespace from body
-	if body != "" && body[0] == '\n' {
+	// Trim one leading blank line after the closing delimiter (the conventional
+	// empty line separating frontmatter from the markdown body).
+	switch {
+	case strings.HasPrefix(body, "\r\n"):
+		body = body[2:]
+	case strings.HasPrefix(body, "\n"):
 		body = body[1:]
 	}
 
@@ -95,27 +118,50 @@ func parseFrontmatter(content string) (*SkillMetadata, string, error) {
 	return &meta, body, nil
 }
 
-// findFrontmatterDelim finds the position after the next "---\n" delimiter,
-// skipping the delimiter itself. Returns -1 if not found.
-func findFrontmatterDelim(s string) int {
+// delimiterLineLen reports the length of a frontmatter delimiter line at the
+// start of s — "---", optional spaces/tabs, then an optional carriage return
+// and a newline. When allowEOF is true, a delimiter ending the string (with an
+// empty body) is also accepted. It returns 0 when s does not start with a
+// delimiter line, so trailing text such as "---junk" is rejected rather than
+// treated as a delimiter; invisible trailing whitespace is tolerated so a
+// hand-edited "--- " keeps parsing.
+func delimiterLineLen(s string, allowEOF bool) int {
+	if !strings.HasPrefix(s, "---") {
+		return 0
+	}
+	rest := s[3:]
+	// Trailing SPACES and TABS before the line end are invisible artefacts of
+	// hand-edited markdown, so they are tolerated (as they were before the
+	// delimiter grammar was tightened). Any other character still makes the
+	// line a non-delimiter, so "---junk" is rejected.
+	body := strings.TrimLeft(rest, " \t")
+	pad := len(rest) - len(body)
+	switch {
+	case strings.HasPrefix(body, "\r\n"):
+		return 3 + pad + 2
+	case strings.HasPrefix(body, "\n"):
+		return 3 + pad + 1
+	case allowEOF && body == "":
+		return 3 + pad
+	case allowEOF && body == "\r":
+		return 3 + pad + 1
+	default:
+		return 0
+	}
+}
+
+// findClosingFrontmatterDelim returns the byte offset of the first frontmatter
+// delimiter line in s, or -1 when there is none. s is the text following the
+// opening delimiter line, and a delimiter is recognised only at the start of a
+// line (offset 0 or immediately after '\n'), so "---" inside a YAML value is
+// not mistaken for the closing delimiter.
+func findClosingFrontmatterDelim(s string) int {
 	for i := 0; i < len(s); i++ {
-		if s[i] == '-' {
-			// Require --- to be at the start of a line (or start of string)
-			// to avoid matching --- inside YAML string values.
-			if i > 0 && s[i-1] != '\n' {
-				continue
-			}
-			if i+2 < len(s) && s[i+1] == '-' && s[i+2] == '-' {
-				// Found ---, skip past it and any trailing whitespace/newline
-				j := i + 3
-				for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r') {
-					j++
-				}
-				if j < len(s) && s[j] == '\n' {
-					j++
-				}
-				return j
-			}
+		if i > 0 && s[i-1] != '\n' {
+			continue
+		}
+		if delimiterLineLen(s[i:], true) > 0 {
+			return i
 		}
 	}
 	return -1

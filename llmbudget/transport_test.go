@@ -35,18 +35,54 @@ type stubTransport struct {
 	// which the recorder honestly reports and the table then drops as an
 	// unmeasured sample. Tests that assert a positive measured duration set it.
 	delay time.Duration
+
+	// waitForDeadline makes the stub behave like a client that only gives up
+	// when the request's context does: it blocks until the armed deadline
+	// fires and reports that context's error. Nothing else is recorded.
+	waitForDeadline bool
+
+	// blockBody answers with a body that blocks until the request's (armed)
+	// context ends, then reports the context's error — the streaming case in
+	// which the armed deadline expires mid-body.
+	blockBody bool
+
+	// onEnter runs before the request body is consumed, so a test can observe
+	// how much of the source the transport had already read.
+	onEnter func()
+
+	// entered records that the base transport was reached at all.
+	entered bool
+
+	// sawGetBody records whether the handed request carried a replay func.
+	sawGetBody bool
 }
 
 func (s *stubTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if s.onEnter != nil {
+		s.onEnter()
+	}
+	if s.waitForDeadline {
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
 	if s.delay > 0 {
 		time.Sleep(s.delay)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.entered = true
+	s.sawGetBody = req.GetBody != nil
 	deadline, ok := req.Context().Deadline()
 	s.hasDeadline = ok
 	if ok {
 		s.remaining = time.Until(deadline)
+	}
+	if s.blockBody {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       &blockingBody{ctx: req.Context()},
+			Header:     make(http.Header),
+		}, nil
 	}
 	if req.Body == nil {
 		s.bodyWasNil = true
@@ -360,40 +396,84 @@ func transportBudget(t *testing.T, tb *BudgetTable, model string) time.Duration 
 	})
 }
 
+// An armed-deadline expiry — the killed context IS the context.WithTimeout
+// product this transport armed — escalates exactly once, wraps the error with
+// the stable marker and logs it. The stub waits for the context like a real
+// client, so the expiry is genuine rather than merely reported.
 func TestTransportEscalatesOnOwnExpiry(t *testing.T) {
 	tb := NewBudgetTable()
-	ingestFitSamples(t, tb, "gpt-test")
 	handler := &captureHandler{}
-	stub := &stubTransport{err: context.DeadlineExceeded}
+	stub := &stubTransport{waitForDeadline: true}
+	const budget = 40 * time.Millisecond
 	tr := budgetTransport(t, stub, tb, func(o *TransportOptions) {
 		o.Logger = slog.New(handler)
+		o.GlobalRequestTimeout = budget
 	})
-	base := transportBudget(t, tb, "gpt-test")
+	start := time.Now()
 	resp, err := tr.RoundTrip(jsonRequest(t, "gpt-test"))
+	elapsed := time.Since(start)
 	if err == nil {
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
 		t.Fatal("expected the budget-exhaustion error")
 	}
+	if elapsed < budget/2 {
+		t.Fatalf("RoundTrip returned after %v, before the armed %v deadline", elapsed, budget)
+	}
 	// The timeout error chains context.DeadlineExceeded (retryable by the
-	// caller's transient-network classification) and names the budget that
-	// was armed.
+	// caller's transient-network classification), carries the own-expiry
+	// marker and names the budget that was armed.
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error must chain context.DeadlineExceeded; got %v", err)
 	}
-	if !strings.Contains(err.Error(), base.String()) {
-		t.Fatalf("error must name the armed budget (%v); got %q", base, err)
+	if !IsOwnBudgetExpiry(err) {
+		t.Fatalf("a RoundTrip-phase expiry of the armed deadline must carry the marker; got %v", err)
 	}
-	// The next budget for the model is ×2, and the escalation is logged.
-	if got := transportBudget(t, tb, "gpt-test"); !nearDuration(got, 2*base, time.Millisecond) {
-		t.Fatalf("post-expiry budget = %v, want ~%v (×2)", got, 2*base)
+	if !strings.Contains(err.Error(), budget.String()) {
+		t.Fatalf("error must name the armed budget (%v); got %q", budget, err)
+	}
+	// The model's next budget is latched ×2, and both arming and escalation
+	// are logged.
+	if _, escal := tb.state("gpt-test"); escal != 2 {
+		t.Fatalf("escalation latch = %v, want 2", escal)
 	}
 	if !handler.has("llm request budget escalated") {
 		t.Fatalf("escalation not logged; got %v", handler.all())
 	}
 	if !handler.has("llm request budget armed") {
 		t.Fatalf("arming not logged; got %v", handler.all())
+	}
+}
+
+// A DeadlineExceeded raised by the provider (or the base transport) while the
+// armed context is still live is somebody else's timeout: it must not be
+// labelled own, and must not escalate the budget.
+func TestTransportProviderDeadlineExceededDoesNotEscalate(t *testing.T) {
+	tb := NewBudgetTable()
+	ingestFitSamples(t, tb, "gpt-test")
+	stub := &stubTransport{err: context.DeadlineExceeded}
+	tr := budgetTransport(t, stub, tb, nil)
+	base := transportBudget(t, tb, "gpt-test")
+	resp, err := tr.RoundTrip(jsonRequest(t, "gpt-test"))
+	if err == nil {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		t.Fatal("expected the provider's DeadlineExceeded to surface")
+	}
+	// Still a retryable timeout for the caller — just not a budget death.
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error must chain context.DeadlineExceeded; got %v", err)
+	}
+	if IsOwnBudgetExpiry(err) {
+		t.Fatalf("a provider-side timeout while the armed budget is live must not be labelled own; got %v", err)
+	}
+	if _, escal := tb.state("gpt-test"); escal != 1 {
+		t.Fatalf("escalation latch = %v, want 1 (no escalation)", escal)
+	}
+	if got := transportBudget(t, tb, "gpt-test"); !nearDuration(got, base, time.Millisecond) {
+		t.Fatalf("budget = %v, want the unchanged %v", got, base)
 	}
 }
 
@@ -415,7 +495,40 @@ func TestTransportDoesNotEscalateOnCallerCancel(t *testing.T) {
 	}
 }
 
+// A streaming body that dies because the armed deadline expired is an own
+// expiry: the returned read error is wrapped with the stable marker (so
+// IsOwnBudgetExpiry reports it) and the model's budget escalates once.
 func TestTransportEscalatesOnBodyPhaseExpiry(t *testing.T) {
+	tb := NewBudgetTable()
+	stub := &stubTransport{blockBody: true}
+	const budget = 50 * time.Millisecond
+	tr := budgetTransport(t, stub, tb, func(o *TransportOptions) {
+		o.GlobalRequestTimeout = budget
+	})
+	resp, err := tr.RoundTrip(jsonRequest(t, "gpt-test"))
+	if err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	_, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !errors.Is(readErr, context.DeadlineExceeded) {
+		t.Fatalf("body read = %v, want the armed deadline error", readErr)
+	}
+	// The marker is only produced when the armed context itself expired, so
+	// this also pins that the read waited for the deadline rather than
+	// reporting a canned error.
+	if !IsOwnBudgetExpiry(readErr) {
+		t.Fatalf("a body-phase death of the armed deadline must carry the marker; got %v", readErr)
+	}
+	if _, escal := tb.state("gpt-test"); escal != 2 {
+		t.Fatalf("escalation latch = %v, want 2", escal)
+	}
+}
+
+// The body-phase counterpart of the provider-timeout rule: a read error that
+// chains DeadlineExceeded while the armed context is live is the provider's
+// timeout — no marker, no escalation.
+func TestTransportProviderBodyTimeoutDoesNotEscalate(t *testing.T) {
 	tb := NewBudgetTable()
 	ingestFitSamples(t, tb, "gpt-test")
 	stub := &stubTransport{resp: &http.Response{
@@ -432,10 +545,16 @@ func TestTransportEscalatesOnBodyPhaseExpiry(t *testing.T) {
 	_, readErr := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if !errors.Is(readErr, context.DeadlineExceeded) {
-		t.Fatalf("body read = %v, want the armed deadline error", readErr)
+		t.Fatalf("body read = %v, want the provider's DeadlineExceeded", readErr)
 	}
-	if got := transportBudget(t, tb, "gpt-test"); !nearDuration(got, 2*base, time.Millisecond) {
-		t.Fatalf("mid-body expiry must escalate; budget = %v, want ~%v (×2)", got, 2*base)
+	if IsOwnBudgetExpiry(readErr) {
+		t.Fatalf("a provider body timeout must not be labelled own; got %v", readErr)
+	}
+	if _, escal := tb.state("gpt-test"); escal != 1 {
+		t.Fatalf("escalation latch = %v, want 1 (no escalation)", escal)
+	}
+	if got := transportBudget(t, tb, "gpt-test"); !nearDuration(got, base, time.Millisecond) {
+		t.Fatalf("budget = %v, want the unchanged %v", got, base)
 	}
 }
 

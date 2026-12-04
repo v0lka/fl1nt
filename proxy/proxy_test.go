@@ -86,7 +86,9 @@ func TestMaskURL(t *testing.T) {
 		{"http://user@proxy:3128", "http://user@proxy:3128"}, // no password to mask
 		// url.URL.String percent-encodes asterisks; both forms acceptable.
 		{"http://user:pass@proxy:3128", "http://user:%2A%2A%2A@proxy:3128"},
-		{":://invalid", ":://invalid"}, // unparseable returns original
+		{":://invalid", "[redacted proxy URL]"},                            // unparseable: never echoed
+		{"http://alice:s3cret@proxy.lan:3128/%zz", "[redacted proxy URL]"}, // unparseable + secret
+		{"alice:s3cret@proxy.lan:3128/%zz", "[redacted proxy URL]"},        // scheme-less + unparseable + secret
 		// Scheme-less credentials form (accepted by parseProxyURL): the
 		// password must be masked and the scheme-less shape preserved (#24).
 		{"user:secret@proxy.lan:3128", "user:%2A%2A%2A@proxy.lan:3128"},
@@ -370,5 +372,53 @@ func TestParseProxyURL_AcceptsAuthInURL(t *testing.T) {
 func TestParseProxyURL_UnsupportedScheme(t *testing.T) {
 	if _, err := parseProxyURL("ftp://example.com"); err == nil {
 		t.Error("expected error for ftp scheme")
+	}
+}
+
+// TestMaskURL_UnparseableNeverLeaksSecret pins the review finding that the
+// parse-error branches used to echo the raw spelling — the one place a
+// malformed proxy URL's user:password would surface in a UI or log.
+func TestMaskURL_UnparseableNeverLeaksSecret(t *testing.T) {
+	const secret = "s3cret-juice"
+	for _, raw := range []string{
+		"http://alice:" + secret + "@proxy.lan:3128/%zz",
+		"alice:" + secret + "@proxy.lan:3128/%zz",
+		"http://alice:" + secret + "@proxy.lan:notaport",
+	} {
+		got := MaskURL(raw)
+		if strings.Contains(got, secret) {
+			t.Fatalf("MaskURL(%q) = %q; want the secret redacted", raw, got)
+		}
+		if got != redactedURL {
+			t.Fatalf("MaskURL(%q) = %q; want %q", raw, got, redactedURL)
+		}
+	}
+}
+
+// TestStripCredentials_UnparseableNeverExported pins the export-side half of
+// the same finding: an unparseable proxy URL cannot be proven credential-free,
+// so nothing is exported to the child environment.
+func TestStripCredentials_UnparseableNeverExported(t *testing.T) {
+	const secret = "s3cret-juice"
+	keys := []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"}
+	prev := map[string]string{}
+	for _, k := range keys {
+		prev[k] = os.Getenv(k)
+	}
+	t.Cleanup(func() {
+		for k, v := range prev {
+			if v == "" {
+				_ = os.Unsetenv(k)
+			} else {
+				_ = os.Setenv(k, v)
+			}
+		}
+	})
+
+	SetEnvVars(Config{Enabled: true, URL: "http://alice:" + secret + "@proxy.lan:3128/%zz"})
+	for _, k := range keys {
+		if got := os.Getenv(k); strings.Contains(got, secret) {
+			t.Fatalf("%s = %q; the proxy password leaked into the child environment", k, got)
+		}
 	}
 }

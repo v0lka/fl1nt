@@ -4,11 +4,36 @@ package sysproc
 
 import (
 	"context"
+	"errors"
+	"os"
 	"os/exec"
 	"strconv"
 	"syscall"
 	"time"
 )
+
+// processGone reports whether cmd's child is no longer ours to signal: Wait
+// has reaped it, or the os.Process handle has been released.
+//
+// The probe goes through cmd.Process instead of reading cmd.ProcessState.
+// exec.Cmd.Wait writes that field before it returns, and KillGroup/KillTree
+// may be called concurrently with it — the MCP stdio
+// transport kills the tree from its close path while Close is inside
+// cmd.Wait — so a read of ProcessState here would be a data race. The Unix
+// build guards with a zero-signal probe for exactly the same reason.
+//
+// Windows cannot deliver a non-Kill signal, so os.Process answers the probe
+// with an error instead of signalling: EINVAL once Wait has reaped the child
+// and released its handle (os/exec marks the release "released", not "done",
+// for compatibility), ErrProcessDone if the handle was already marked done
+// (kept for completeness — a Windows Cmd never sets it), and EWINDOWS
+// ("operation not supported") for a process the handle still owns and that is
+// therefore alive. EINVAL/ErrProcessDone are the refusal; anything else means
+// the child is still ours.
+func processGone(cmd *exec.Cmd) bool {
+	err := cmd.Process.Signal(syscall.Signal(0))
+	return errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.EINVAL)
+}
 
 // createNoWindow is the Windows process creation flag CREATE_NO_WINDOW
 // (0x08000000). It prevents the child process from allocating a console
@@ -42,6 +67,26 @@ func HideConsole(cmd *exec.Cmd) {
 // unconditionally before cmd.Start.
 func SetProcessGroup(_ *exec.Cmd) {}
 
+// KillGroup terminates cmd's process. Windows has no POSIX process group to
+// address, so this is the guarded single-process kill: it reports nil once the
+// child has been reaped (see processGone), refusing to reuse a pid that the
+// system may have reassigned. Callers that need the descendant tree — not just
+// the child — use KillTree, which asks taskkill for it.
+//
+// The Unix build's KillGroup kills the process GROUP cmd leads (see
+// sysproc_unix.go); this Windows form exists so cross-platform callers can
+// reach a guarded termination without build tags, and so exec.Cmd.Cancel can be
+// wired the same way on every platform.
+func KillGroup(cmd *exec.Cmd) error {
+	if cmd == nil || cmd.Process == nil {
+		return nil
+	}
+	if processGone(cmd) {
+		return nil
+	}
+	return cmd.Process.Kill()
+}
+
 // KillTree force-kills cmd and the descendant process tree it spawned. It is
 // the last-resort reaper for a child that ignores every graceful shutdown
 // request — e.g. a launcher-spawned MCP server (npx → node) that does not exit
@@ -57,6 +102,14 @@ func SetProcessGroup(_ *exec.Cmd) {}
 // launcher forks its server.
 func KillTree(cmd *exec.Cmd) error {
 	if cmd == nil || cmd.Process == nil {
+		return nil
+	}
+	// Ownership guard, as in KillGroup (sysproc_unix.go): once Wait has
+	// reaped the child, its pid may already belong to another process, and
+	// taskkill /PID on a recycled pid would kill a stranger's tree. The probe
+	// reads the os.Process handle, not cmd.ProcessState, which Wait writes
+	// concurrently (see processGone).
+	if processGone(cmd) {
 		return nil
 	}
 	// Bound taskkill: this runs on a close path (often during shutdown), so it

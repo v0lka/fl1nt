@@ -21,6 +21,7 @@ const InvisibleTrimSet = " \t\n\r\x00\f\v\u200b\u200c\u200d\ufeff"
 func HasVisibleContent(s string) bool
 
 // TruncateUTF8 truncates s to at most maxChars runes, appending "…" if truncated.
+// maxChars == 1 is the one exception: it yields two runes (the first rune plus "…").
 func TruncateUTF8(s string, maxChars int) string
 
 // TruncateUTF8AtLineBoundary truncates s to at most maxChars runes, then rewinds

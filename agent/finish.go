@@ -59,13 +59,24 @@ func (t *FinishTool) IsUntrusted() bool { return false }
 func (t *FinishTool) Group() tools.ToolGroup { return tools.GroupSystem }
 
 // Execute parses the input and returns the answer.
+//
+// The answer field is required and must be a JSON string. A missing field, an
+// explicit JSON null, or a non-string value is reported as an invalid call
+// (IsError == true) rather than treated as a successful empty answer: a model
+// that omits the answer has not finished the task, and returning success would
+// silently deliver an empty result. An explicitly supplied empty string
+// ("answer": "") is a valid answer — the boundary — and returns
+// IsError == false with empty content.
 func (t *FinishTool) Execute(ctx context.Context, input json.RawMessage) (tools.ToolResult, error) {
 	var params struct {
-		Answer string `json:"answer"`
+		Answer *string `json:"answer"`
 	}
 	if err := json.Unmarshal(input, &params); err != nil {
 		//nolint:nilerr // error is reported in ToolResult.Content
 		return tools.InvalidCallResult("failed to parse finish input: %v", err), nil
 	}
-	return tools.ToolResult{Content: params.Answer, IsError: false}, nil
+	if params.Answer == nil {
+		return tools.InvalidCallResult("validation error: answer is required and must be a string"), nil
+	}
+	return tools.ToolResult{Content: *params.Answer, IsError: false}, nil
 }

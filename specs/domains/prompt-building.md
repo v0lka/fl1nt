@@ -48,6 +48,8 @@ ContextWindow.BuildPrompt()
 
 Placeholders are resolved iteratively during `Build()`/`BuildParts()`. The substitution loop runs up to **5 passes** (`maxSubstitutionPasses`), repeating until the text stabilizes or the cap is reached. This handles nested placeholders — e.g. when one substitution value itself contains another placeholder key. The pass cap prevents infinite loops from circular placeholder references.
 
+Each pass applies every trusted placeholder in a single left-to-right scan via `strings.Replacer`, with keys ordered **longest-first** (ties lexicographically). The ordering means a key that is a prefix of another never shadows it, so the output is deterministic and does not depend on Go's random map iteration order. Because a pass does not re-scan the text it just inserted, a value's own placeholder references are resolved by the next pass (bounded by the pass cap).
+
 ### Trusted vs untrusted values
 
 - **`Replace` / `ReplaceAll`** — trusted placeholders; substituted iteratively (re-scans replaced content). Intended for static prompt fragments that may legitimately reference other placeholders.
@@ -81,7 +83,7 @@ When a system prompt contains a `CacheBreakMarker`, downstream consumers split i
 
 ## Invariants
 
-- Trusted substitutions run iteratively (up to 5 passes); untrusted substitutions run once and never expand placeholders inside the value.
+- Trusted substitutions run iteratively (up to 5 passes) with keys ordered longest-first (ties lexicographically), so a prefix key never shadows a longer one and the result is deterministic; untrusted substitutions run once and never expand placeholders inside the value.
 - `Build()` with a `CacheBreak` embeds `CacheBreakMarker` between stable and dynamic parts whenever both parts are non-empty (an empty dynamic part yields the bare stable part).
 - `SplitCacheBreak` splits on `CacheBreakMarker`, trims every part and omits empty ones, so the result length is `0` (an empty or whitespace-only prompt → `nil`), `1` (no marker, or one side empty), `2` (one marker with both sides non-empty) or more (a marker repeated); it never returns empty strings.
 - `DefaultSampling` returns `nil` fields (no override) for families with provider-managed defaults, and the Router applies the preset only to executor/default purposes.

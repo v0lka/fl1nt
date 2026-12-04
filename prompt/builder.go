@@ -125,6 +125,24 @@ func (b *Builder) BuildParts() (stable, dynamic string) {
 	return stable, dynamic
 }
 
+// orderedPlaceholders returns the substitution keys ordered longest-first with
+// ties broken lexicographically. Both substitution passes use this order so a
+// key that is a prefix of another never shadows it; without it the result
+// would depend on Go's random map iteration order.
+func orderedPlaceholders(substitutions map[string]string) []string {
+	keys := make([]string, 0, len(substitutions))
+	for placeholder := range substitutions {
+		keys = append(keys, placeholder)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	return keys
+}
+
 // applyDataSubstitutions replaces untrusted-value placeholders in a single
 // pass without re-scanning replaced content. strings.Replacer scans the text
 // left-to-right exactly once, so a placeholder name occurring inside a
@@ -136,16 +154,7 @@ func applyDataSubstitutions(text string, substitutions map[string]string) string
 	if len(substitutions) == 0 {
 		return text
 	}
-	keys := make([]string, 0, len(substitutions))
-	for placeholder := range substitutions {
-		keys = append(keys, placeholder)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		if len(keys[i]) != len(keys[j]) {
-			return len(keys[i]) > len(keys[j])
-		}
-		return keys[i] < keys[j]
-	})
+	keys := orderedPlaceholders(substitutions)
 	pairs := make([]string, 0, len(keys)*2)
 	for _, placeholder := range keys {
 		pairs = append(pairs, placeholder, substitutions[placeholder])
@@ -157,22 +166,33 @@ func applyDataSubstitutions(text string, substitutions map[string]string) string
 // from circular placeholders.
 const maxSubstitutionPasses = 5
 
-// applySubstitutionsIteratively replaces all placeholders in text until the
+// applySubstitutionsIteratively replaces trusted placeholders in text until the
 // text stabilises or maxSubstitutionPasses is reached. This handles cases
 // where one substitution value itself contains another placeholder key
 // (e.g. MODE-PREAMBLE contains RECENT-CONVERSATION).
+//
+// Placeholders are ordered longest-first (ties lexicographically) and applied
+// in one left-to-right scan per pass via strings.Replacer, so a key that is a
+// prefix of another never shadows it and the result does not depend on Go's
+// random map iteration order. A pass does not re-scan the text it just
+// inserted, so a value's own placeholder references are resolved by the next
+// pass (bounded by maxSubstitutionPasses).
 func applySubstitutionsIteratively(text string, substitutions map[string]string) string {
+	if len(substitutions) == 0 {
+		return text
+	}
+	keys := orderedPlaceholders(substitutions)
+	pairs := make([]string, 0, len(keys)*2)
+	for _, placeholder := range keys {
+		pairs = append(pairs, placeholder, substitutions[placeholder])
+	}
+	replacer := strings.NewReplacer(pairs...)
 	for range maxSubstitutionPasses {
-		var changed bool
-		for placeholder, value := range substitutions {
-			if strings.Contains(text, placeholder) {
-				text = strings.ReplaceAll(text, placeholder, value)
-				changed = true
-			}
-		}
-		if !changed {
+		next := replacer.Replace(text)
+		if next == text {
 			break
 		}
+		text = next
 	}
 	return text
 }

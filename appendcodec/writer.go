@@ -74,11 +74,14 @@ var ErrMagicMismatch = errors.New("appendcodec: existing content does not match 
 // directory, a hardlink, a Windows 8.3 short-name alias) does not find the
 // live stream, goes fresh to the file and hits the lock this same process
 // holds — exactly what TestOpenAppendErrLockedOnAliasedPath pins. A Windows
-// case alias is NOT such a case: the registry key is lower-cased there, so
-// case variants of one path hit one entry (see the case-sensitive-directory
-// caveat in the OpenAppend docs). Read ErrLocked as "an open that cannot
-// share this stream holds the path", never as proof that another process is
-// involved.
+// case alias is usually not such a case: the registry key is lower-cased
+// there, so case variants of one path hit one entry — but the hit is then
+// verified by file identity, and on a case-sensitive directory the two
+// variants are distinct files, so the open fails with *PathAliasError
+// instead (which matches ErrPathAlias AND ErrLocked: the live stream cannot
+// be shared with the requested path either way). Read ErrLocked as "an open
+// that cannot share this stream holds the path", never as proof that another
+// process is involved.
 //
 // Within one process the same-path case produces no error: further
 // OpenAppend calls for the same path share the live writer — each returns an
@@ -89,6 +92,58 @@ var ErrMagicMismatch = errors.New("appendcodec: existing content does not match 
 // for the rest of this process's lifetime (see OpenAppend). Test it with
 // errors.Is.
 var ErrLocked = errors.New("appendcodec: path already locked by another open")
+
+// ErrPathAlias is returned by OpenAppend when the requested path maps onto a
+// registry key whose live compressed stream belongs to a DIFFERENT file. The
+// sharing registry is keyed on the normalized absolute path string (with the
+// case folded on Windows), so a key hit is not proof of identity: on a
+// case-insensitive filesystem the folded variants name one file and sharing
+// is correct, but on a case-SENSITIVE directory (fsutil file
+// setCaseSensitiveInfo on Windows, WSL interop) two differently-cased paths
+// are distinct files — and a file replaced under one path is a different file
+// too. Sharing the entry there would append the second path's records into the
+// FIRST file, silently — so OpenAppend compares the live descriptor's identity
+// (fstat at open time) with the identity the path names now (os.SameFile) and
+// refuses the join instead.
+//
+// The error carries a *PathAliasError (errors.As) with the requested Path and,
+// when the identity probe itself failed, the underlying Err. It matches BOTH
+// ErrPathAlias and ErrLocked: like ErrLocked it means "an open that cannot
+// share this stream holds this key", and callers that already treat any
+// unshareable path as a conflict keep working. Test it with errors.Is.
+//
+// Like every path-based check, the comparison is not atomic with the append:
+// the path can be replaced between the identity probe and the next Write, so
+// a rotator must still close every handle on a path before rotating it.
+var ErrPathAlias = errors.New("appendcodec: path names a different file than the live stream")
+
+// PathAliasError reports the path that was requested and, if the identity
+// probe raised one, the error underlying it. It matches
+// errors.Is(err, ErrPathAlias) and errors.Is(err, ErrLocked).
+type PathAliasError struct {
+	// Path is the path the refused OpenAppend call requested.
+	Path string
+	// Err is the failed identity probe — a *fs.PathError when the path could
+	// not be stat'ed at all, or a plain error when the live stream's own
+	// identity could not be captured at open time. It is nil for a resolved
+	// identity mismatch.
+	Err error
+}
+
+func (e *PathAliasError) Error() string {
+	if e.Err != nil {
+		return fmt.Sprintf("appendcodec: cannot verify %s names the live stream's file: %v", e.Path, e.Err)
+	}
+	return fmt.Sprintf("appendcodec: %s names a different file than the live stream it aliases", e.Path)
+}
+
+// Unwrap exposes the identity-probe failure to errors.Is/errors.As.
+func (e *PathAliasError) Unwrap() error { return e.Err }
+
+// Is makes errors.Is(err, ErrPathAlias) and errors.Is(err, ErrLocked) report
+// true for every PathAliasError: the requested path cannot share the live
+// stream either way.
+func (e *PathAliasError) Is(target error) bool { return target == ErrPathAlias || target == ErrLocked }
 
 // MagicMismatchError reports the codec requested for OpenAppend and the
 // unrecognised-or-conflicting leading bytes found in the target file. It
@@ -165,14 +220,22 @@ type codecStream interface {
 //     the open fails with ErrLocked. Write after the last Close reports
 //     ErrClosed; Close is idempotent.
 //
-//     A join matches by PATH, not by file identity. The registry is keyed on
-//     the normalized absolute path string, so a handle obtained after the
-//     file under that path was renamed or replaced still shares the stream
-//     of the ORIGINAL inode: its records land in the renamed file (which a
-//     rotator then deletes) while the new file at path stays empty, and
-//     nothing reports an error. A rename-style rotator must therefore close
-//     every handle on a path before rotating it. (CodecNone has no registry,
-//     so the same sequence there opens the newly named file.)
+//     A join is a path-key hit that is then verified by file identity. The
+//     registry is keyed on the normalized absolute path string (case-folded
+//     on Windows), and a hit is compared with the live descriptor's identity
+//     captured at open time (os.SameFile against the path as it is now). The
+//     two agree for a genuine second open of the same file; they disagree
+//     when the path now names another file — a case-sensitive directory on
+//     Windows (where the folded key lumps C:\logs\A.log and C:\logs\a.log
+//     together although they are distinct files), a replaced or re-created
+//     file, or a removed one. The join is then refused with an error matching
+//     ErrPathAlias (and ErrLocked) instead of silently appending the second
+//     path's records into the first file. The verification is not atomic with
+//     the appends that follow it: a path replaced after the check still
+//     receives the records through the original descriptor, so a rename-style
+//     rotator must close every handle on a path before rotating it.
+//     (CodecNone has no registry, so those sequences there open the file the
+//     path names at call time.)
 //
 //     Release is by Close only: this package registers no finalizer, so a
 //     compressed-codec handle dropped without Close holds the descriptor,
@@ -211,9 +274,10 @@ func OpenAppend(path string, codec Codec, windowLog int) (io.WriteCloser, error)
 		// as C:\Logs\A and c:\logs\a hit one registry entry instead of
 		// degrading a same-process share to ErrLocked. Caveat: on a
 		// case-sensitive directory (fsutil file setCaseSensitiveInfo, WSL
-		// interop) two case-variant paths are distinct files that now share
-		// one entry — the second open queues through the first file's
-		// encoder instead of erroring (see the Windows locking notes in specs/domains/appendcodec.md).
+		// interop) two case-variant paths are distinct files that share one
+		// key, so the registry hit is verified by file identity below and
+		// refused with ErrPathAlias when the identities differ (see the
+		// Windows locking notes in specs/domains/appendcodec.md).
 		key = strings.ToLower(key)
 	}
 
@@ -235,6 +299,15 @@ func OpenAppend(path string, codec Codec, windowLog int) (io.WriteCloser, error)
 		if s.codec != codec {
 			return nil, fmt.Errorf("%w: %s is already open with codec %s, requested %s",
 				ErrMagicMismatch, path, s.codec, codec)
+		}
+		// The key is a normalized path string, not a file identity: on
+		// Windows it is case-folded, so two case-variant paths on a
+		// case-sensitive directory share a key although they are distinct
+		// files. Verify that path still names the file the live descriptor
+		// was opened on before queueing records into it — sharing on the key
+		// alone would append the second path's records into the first file.
+		if err := verifySameFile(path, s.info); err != nil {
+			return nil, err
 		}
 		s.refs++
 		return &queuedWriter{s: s}, nil
@@ -307,12 +380,15 @@ type sharedStream struct {
 // ErrLocked — never to interleaved frames. CodecNone streams never enter
 // the registry: the compatibility codec has no lock and no shared encoder.
 //
-// A hit is decided by PATH STRING, not by file identity: nothing re-runs the
-// magic sniff or compares the live descriptor with what the path names now.
-// A file renamed or replaced while its stream is open therefore keeps
-// receiving the appended records through the original descriptor, and the
-// new file at the path stays empty — silently. Rotators must close every
-// handle on a path before rotating it (see OpenAppend).
+// A hit is a path-key match that OpenAppend then verifies by file identity
+// (verifySameFile): nothing re-runs the magic sniff, but an entry whose path
+// no longer names the descriptor's file — a renamed or replaced file, a
+// case-variant path on a case-sensitive Windows directory — is refused with a
+// *PathAliasError instead of sharing the stream. The verification is not
+// atomic with the writes that follow it: a file renamed or replaced after the
+// check keeps receiving the appended records through the original descriptor,
+// so rotators must close every handle on a path before rotating it (see
+// OpenAppend).
 var streamRegistry = struct {
 	mu sync.Mutex
 	m  map[string]*sharedStream
@@ -362,6 +438,37 @@ func (q *queuedWriter) Close() error {
 	return q.s.Close()
 }
 
+// verifySameFile guards the registry join: it reports whether path still
+// names the file whose descriptor identity openInfo (an fstat taken when the
+// live stream's descriptor was opened) describes. It is the identity half of
+// the registry key check — the key is a normalized path string (case-folded
+// on Windows), so a hit alone does not prove the two paths designate one
+// file.
+//
+// The probe is os.Lstat, deliberately: the append target was opened through
+// safeio.OpenFileNoFollow (a final-component symlink is refused), so a symlink
+// that has appeared at the path since is NOT the file the stream was opened
+// on, and Lstat reports the link's own identity — which never matches. This
+// also means the probe needs no read permission on the target.
+//
+// Every failure is fail-closed and yields a *PathAliasError: a path that no
+// longer stat's (removed, renamed away), a path that names a different file,
+// and an open whose own identity could not be captured (openInfo == nil) all
+// refuse the join rather than write into the wrong file.
+func verifySameFile(path string, openInfo os.FileInfo) error {
+	if openInfo == nil {
+		return &PathAliasError{Path: path, Err: errors.New("file identity unknown for the live stream")}
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return &PathAliasError{Path: path, Err: err}
+	}
+	if !os.SameFile(openInfo, info) {
+		return &PathAliasError{Path: path}
+	}
+	return nil
+}
+
 // openAppendFile is OpenAppend's locked path, used only for the compressed
 // codecs (CodecGzip, CodecZstd — CodecNone takes the lock-free
 // openAppendNone): open through safeio, take the advisory lock, verify the
@@ -374,6 +481,14 @@ func openAppendFile(path string, codec Codec, windowLog int) (*appendWriter, err
 	f, err := safeio.OpenFileNoFollow(path, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
+	}
+	// Capture the descriptor's identity BEFORE anything else can replace the
+	// path: the registry join compares it with whatever the path names later
+	// (verifySameFile), so it must describe the file these writes go to.
+	info, serr := f.Stat()
+	if serr != nil {
+		_ = f.Close()
+		return nil, &os.PathError{Op: "stat", Path: path, Err: serr}
 	}
 	if err := lockExclusive(f); err != nil {
 		_ = f.Close()
@@ -398,7 +513,7 @@ func openAppendFile(path string, codec Codec, windowLog int) (*appendWriter, err
 		return nil, err
 	}
 
-	w := &appendWriter{f: f}
+	w := &appendWriter{f: f, info: info}
 	switch codec {
 	case CodecGzip:
 		w.cs = gzip.NewWriter(f)
@@ -461,9 +576,17 @@ func checkAppendMagic(codec Codec, path string, prefix []byte) error {
 // plus, for gzip/zstd, the codec encoder. The mutex makes Write (+ its
 // trailing Flush) and Close mutually exclusive, so concurrent writers cannot
 // interleave records or race the footer.
+//
+// info is the identity of f captured with fstat as the descriptor was opened
+// (compressed codecs only; nil for CodecNone, which never joins a registry
+// entry). OpenAppend compares it with the identity the requested path names
+// before it lets a second open share this stream (see verifySameFile), so a
+// path that has come to name another file cannot silently receive this
+// stream's writes.
 type appendWriter struct {
 	mu     sync.Mutex
 	f      *os.File
+	info   os.FileInfo
 	cs     codecStream // nil for CodecNone
 	closed bool
 }

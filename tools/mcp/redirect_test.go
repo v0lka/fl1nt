@@ -25,7 +25,9 @@ import (
 // directly: same-origin hops are allowed, everything that leaves the origin
 // (host, port, scheme downgrade, non-HTTP scheme, hop cap, unparsable base
 // URL) is refused. The single exception is an http→https upgrade on the same
-// host, mirroring the reference MCP SDK's post-CVE fix.
+// host to the default https port (443), mirroring the reference MCP SDK's
+// post-CVE fix; an upgrade to any other port is refused because net/http
+// replays custom headers on a same-hostname hop regardless of port.
 func TestOriginPinnedRedirects_Policy(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -85,9 +87,36 @@ func TestOriginPinnedRedirects_Policy(t *testing.T) {
 			target:  "https://api.example.com/mcp",
 		},
 		{
+			name:    "http to https upgrade to explicit default port",
+			initial: "http://api.example.com/mcp",
+			target:  "https://api.example.com:443/mcp",
+		},
+		{
+			name:    "http with non-default port to https default port",
+			initial: "http://api.example.com:8080/mcp",
+			target:  "https://api.example.com/mcp",
+		},
+		{
+			// net/http copies custom headers on a same-hostname redirect
+			// regardless of port, so an upgrade to a non-default https port
+			// would leak X-API-Key / Mcp-Session-Id (and a 307/308 body) to
+			// whatever else listens on that host.
 			name:    "http to https upgrade on another port",
 			initial: "http://api.example.com/mcp",
 			target:  "https://api.example.com:8443/mcp",
+			wantErr: "refused",
+		},
+		{
+			name:    "http with non-default port to https non-default port",
+			initial: "http://api.example.com:8080/mcp",
+			target:  "https://api.example.com:8443/mcp",
+			wantErr: "refused",
+		},
+		{
+			name:    "http to https upgrade to non-default port of a cross host",
+			initial: "http://api.example.com/mcp",
+			target:  "https://evil.example.com:8443/mcp",
+			wantErr: "refused",
 		},
 		{
 			name:    "non-http scheme",
@@ -167,6 +196,43 @@ func TestOriginPinnedClient_CrossOriginRedirectRefused(t *testing.T) {
 	}
 	if caller.CheckRedirect != nil {
 		t.Error("caller client was mutated; CheckRedirect must remain nil on the original")
+	}
+}
+
+// TestOriginPinnedClient_UpgradeToNonDefaultPortRefused verifies the
+// http→https rule against a real client: a redirect from an http origin to
+// https on the same host but a non-default port is refused before the target is
+// contacted, because net/http would replay the custom headers (and a 307/308
+// body) on that same-hostname hop.
+func TestOriginPinnedClient_UpgradeToNonDefaultPortRefused(t *testing.T) {
+	var targetHits atomic.Int32
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	pinned := originPinnedClient(&http.Client{Timeout: 5 * time.Second}, origin.URL)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, origin.URL, strings.NewReader(`{"jsonrpc":"2.0"}`))
+	if err != nil {
+		t.Fatalf("http.NewRequestWithContext = %v, want nil", err)
+	}
+	req.Header.Set("X-API-Key", "secret")
+	resp, err := pinned.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("originPinnedClient.Do with an upgrade to a non-default port = nil error, want refusal")
+	}
+	if !strings.Contains(err.Error(), "refused") || !strings.Contains(err.Error(), "443") {
+		t.Errorf("originPinnedClient.Do error = %v, want it to name the refused 443-only upgrade rule", err)
+	}
+	if targetHits.Load() != 0 {
+		t.Errorf("redirect target was hit %d times, want 0", targetHits.Load())
 	}
 }
 

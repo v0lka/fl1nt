@@ -15,6 +15,20 @@
 // creation behaviour. The function is a no-op on non-Windows platforms, so
 // callers do not need their own build tags.
 //
+// # Process-tree containment (unix)
+//
+// On unix the mechanism is the POSIX process group. SetProcessGroup makes the
+// child its group leader at spawn time; KillGroup sends SIGKILL to that group,
+// so the child and every descendant that stayed in it die together; KillTree
+// is KillGroup under its historical name. Both are guarded by an ownership
+// check: nothing is signalled once cmd.Wait has reaped the child, because the
+// kernel may already have handed its pid — and with it the process group id —
+// to an unrelated process. The residual check-to-kill race (the child is
+// reaped between the guard and the kill) cannot be closed by a path-based pid
+// kill, and is documented on KillGroup; the timeout and cancellation paths of
+// the shell tools wire exec.Cmd.Cancel to KillGroup so they share that one
+// guard instead of a raw syscall.Kill(-pid, SIGKILL).
+//
 // # Process-tree containment (Windows): Job Objects
 //
 // Some commands spawn long-lived helper processes — or detached console
@@ -59,6 +73,7 @@
 // (os/exec, syscall under the windows build tag). The Job-Object helper, by
 // contrast, requires golang.org/x/sys/windows (CreateJobObject,
 // SetInformationJobObject, AssignProcessToJobObject, CloseHandle) and is
-// therefore confined to a //go:build windows file. The non-Windows build has
-// no such dependency; the package remains a no-op outside Windows.
+// therefore confined to a //go:build windows file. The non-Windows build needs
+// no such dependency, and the job-object helper degrades to a documented
+// no-op there.
 package sysproc

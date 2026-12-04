@@ -370,13 +370,21 @@ func CheckRealDirsBelow(from, path string) error {
 // class this function closes), so a link resolving outside root is refused
 // even though plain MkdirAllReal would have resolved it as intent.
 //
-// The check runs BEFORE any creation: dir's longest existing chain is fully
-// resolved and the not-yet-existing tail is joined lexically, and the result
-// must land inside the boundary — a planted link can therefore not coax a
-// single mkdir or file creation out of the boundary. After MkdirAllReal the
-// finished dir is resolved once more as defense in depth (catching a link
-// swapped into the tail between the two checks; the per-component EEXIST
-// re-check already refuses same-component swaps).
+// The resolution runs BEFORE any creation: dir's longest existing chain is
+// resolved STRICTLY and the not-yet-existing tail is joined lexically, and
+// the result must land inside the boundary. The tail is then created through
+// an [os.Root] opened on the boundary, so containment is enforced by the
+// operation itself rather than by a check that precedes it: on unix every
+// mkdir is an mkdirat relative to the boundary's directory handle, the kernel
+// resolves each component from that handle, and a link that escapes the
+// boundary is refused (os.Root's "path escapes from parent"). A link swapped
+// in AFTER the resolution therefore cannot coax a single mkdir out of the
+// boundary — the TOCTOU window a check-then-create pair over paths leaves
+// open is closed by construction. After creation the finished dir is
+// resolved once more as defense in depth.
+//
+// Resolution is strict: a chain that cannot be inspected (permission denied,
+// I/O error) fails the call instead of being assumed contained.
 //
 // Both paths must be absolute (containment across relative paths is not
 // defined). A genuine mkdir failure passes os.Mkdir's *fs.PathError through;
@@ -394,7 +402,24 @@ func MkdirAllRealWithin(root, dir string, perm fs.FileMode) error {
 		return err
 	}
 	// Pre-check, before any creation: where would dir's real tree land?
-	land := pathutil.ResolveExistingPrefix(dir)
+	// Strict resolution keeps success and degradation distinguishable (see
+	// pathutil.ResolveExistingPrefixStrict) — an uninspectable prefix must
+	// never be accepted as "lexically contained".
+	land, err := pathutil.ResolveExistingPrefixStrict(dir)
+	if err != nil {
+		// A component that exists but is not a directory (a plain file, or a
+		// link to one) is the documented ErrNotDirectory failure. Strict
+		// resolution surfaces it as a pathutil error before any mkdir runs, so
+		// classify it here: checkComponentsWithin walks the component chain
+		// with Lstat and reports the same typed errors the mkdir path produces
+		// (ErrNotDirectory, or SymlinkError for a link that cannot be followed
+		// inside the boundary), returning nil when nothing is diagnosable so
+		// the resolution error is reported as-is.
+		if serr := checkComponentsWithin(boundary, dir); serr != nil {
+			return serr
+		}
+		return err
+	}
 	within, err := pathutil.IsWithinPath(boundary, land)
 	if err != nil {
 		return err
@@ -402,12 +427,13 @@ func MkdirAllRealWithin(root, dir string, perm fs.FileMode) error {
 	if !within {
 		return &SymlinkError{Path: dir}
 	}
-	if err := MkdirAllReal(dir, perm); err != nil {
+	// Create the missing tail relative to the boundary's own directory
+	// handle; the kernel, not a preceding path check, decides whether every
+	// component stays inside.
+	if err := createRealDirsWithin(boundary, land, dir, perm); err != nil {
 		return err
 	}
-	// Post-check: resolve the now-existing dir once more. A link swapped
-	// into the created tail between the pre-check and the creation (or any
-	// silent degradation of ResolveExistingPrefix) must not survive.
+	// Post-check: resolve the now-existing dir once more as defense in depth.
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return err
@@ -418,6 +444,95 @@ func MkdirAllRealWithin(root, dir string, perm fs.FileMode) error {
 	}
 	if !within {
 		return &SymlinkError{Path: dir}
+	}
+	return nil
+}
+
+// createRealDirsWithin creates land (an already-resolved path verified to be
+// inside boundary) relative to an os.Root on boundary. The relative name is
+// derived from the resolved paths, so pre-existing links have already been
+// resolved away; os.Root then refuses any link that would leave the boundary,
+// per component, at creation time.
+func createRealDirsWithin(boundary, land, display string, perm fs.FileMode) error {
+	rel, err := filepath.Rel(boundary, land)
+	if err != nil || filepath.IsAbs(rel) || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return &SymlinkError{Path: display}
+	}
+	root, err := os.OpenRoot(boundary)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	// os.Mkdir ignores permission bits beyond the low nine (matching
+	// os.MkdirAll); os.Root.MkdirAll rejects them instead, so mask for
+	// behavioural parity with the path-based MkdirAllReal.
+	if err := root.MkdirAll(rel, perm.Perm()); err != nil {
+		return classifyRootMkdirError(boundary, land, display, err)
+	}
+	return nil
+}
+
+// classifyRootMkdirError separates an os.Root containment refusal (a component
+// swapped for an escaping link during creation) from a genuine mkdir failure,
+// so callers keep the documented error contract: a non-directory component
+// becomes ErrNotDirectory, an escaped/unresolvable link becomes a
+// *SymlinkError, and a real failure (permission, disk full) passes through.
+func classifyRootMkdirError(boundary, land, display string, err error) error {
+	if serr := checkComponentsWithin(boundary, land); serr != nil {
+		return serr
+	}
+	return err
+}
+
+// checkComponentsWithin walks land's components below boundary with Lstat and
+// reports the documented typed error when one is a link that cannot be
+// followed inside the boundary, or a non-directory. It returns nil when the
+// components look benign, meaning the failure must be reported as-is.
+func checkComponentsWithin(boundary, land string) error {
+	rel, rerr := filepath.Rel(boundary, land)
+	if rerr != nil || filepath.IsAbs(rel) || rel == ".." ||
+		strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return &SymlinkError{Path: land}
+	}
+	cur := boundary
+	for _, comp := range strings.Split(rel, string(os.PathSeparator)) {
+		if comp == "" || comp == "." {
+			continue
+		}
+		cur = filepath.Join(cur, comp)
+		fi, lerr := os.Lstat(cur)
+		if lerr != nil {
+			// A missing (never created) component is a genuine failure, not a
+			// containment refusal; anything else is left to the caller's error.
+			return nil //nolint:nilerr // benign: the original mkdir error is returned
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			resolved, serr := filepath.EvalSymlinks(cur)
+			if serr != nil {
+				return &SymlinkError{Path: cur}
+			}
+			within, werr := pathutil.IsWithinPath(boundary, resolved)
+			if werr != nil || !within {
+				return &SymlinkError{Path: cur}
+			}
+			// The link target must itself be a directory: a link to a plain
+			// file sits in a component position exactly like the file would,
+			// so it is the documented ErrNotDirectory failure rather than a
+			// containment refusal.
+			tfi, terr := os.Stat(resolved)
+			if terr != nil {
+				return &SymlinkError{Path: cur}
+			}
+			if !tfi.IsDir() {
+				return &fs.PathError{Op: "mkdirallwithin", Path: cur, Err: ErrNotDirectory}
+			}
+			cur = resolved
+			continue
+		}
+		if !fi.IsDir() {
+			return &fs.PathError{Op: "mkdirallwithin", Path: cur, Err: ErrNotDirectory}
+		}
 	}
 	return nil
 }

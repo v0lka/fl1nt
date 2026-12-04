@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 
+	"github.com/v0lka/fl1nt/safeio"
 	"github.com/v0lka/fl1nt/tools"
 )
 
@@ -116,8 +116,16 @@ func (t *ListDirectoryTool) Execute(ctx context.Context, input json.RawMessage) 
 	}
 
 	// Stream the directory in bounded batches instead of os.ReadDir, which
-	// materializes the whole listing before the caps can be applied.
-	dir, err := os.Open(params.Path)
+	// materializes the whole listing before the caps can be applied. The open
+	// goes through safeio.OpenDir: it is non-blocking, and the open descriptor
+	// is fstat-checked to be a directory, so a FIFO (or any non-directory)
+	// planted at the path is refused immediately instead of hanging — a plain
+	// os.Open would block inside open(2) with no context or timeout able to
+	// interrupt it, and would only report the type error on the first ReadDir.
+	if err := ctx.Err(); err != nil {
+		return tools.ToolResult{Content: fmt.Sprintf("failed to read directory: %v", err), IsError: true}, nil
+	}
+	dir, err := safeio.OpenDir(params.Path)
 	if err != nil {
 		return tools.ToolResult{Content: fmt.Sprintf("failed to read directory: %v", err), IsError: true}, nil
 	}

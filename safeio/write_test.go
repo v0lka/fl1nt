@@ -433,3 +433,47 @@ func TestMkdirAllRealWithin_DanglingLeafLinkStillRefused(t *testing.T) {
 		t.Fatalf("dangling leaf link: err = %v, want ErrSymlink", err)
 	}
 }
+
+// TestMkdirAllRealWithin_NonDirectoryComponentKeepsTaxonomy pins the error
+// taxonomy of the Within variant: a plain file (or a link to one) sitting in a
+// component position is reported with the documented ErrNotDirectory — the same
+// errors.Is contract MkdirAllReal offers — even though this variant refuses
+// earlier, during strict resolution, and therefore never reaches the mkdir
+// path that classifies components.
+func TestMkdirAllRealWithin_NonDirectoryComponentKeepsTaxonomy(t *testing.T) {
+	root := t.TempDir()
+	plain := filepath.Join(root, "plain.txt")
+	if err := os.WriteFile(plain, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{filepath.Join(plain, "sub")} {
+		err := MkdirAllRealWithin(root, dir, 0o755)
+		if err == nil {
+			t.Fatalf("MkdirAllRealWithin(%q) succeeded, want a refusal", dir)
+		}
+		if !errors.Is(err, ErrNotDirectory) {
+			t.Fatalf("MkdirAllRealWithin(%q) err = %v, want errors.Is(err, ErrNotDirectory)", dir, err)
+		}
+		if _, statErr := os.Lstat(dir); statErr == nil {
+			t.Fatalf("MkdirAllRealWithin(%q) created something through a file component", dir)
+		}
+	}
+
+	// A link to a plain file behaves the same way (it is not a directory).
+	if runtime.GOOS == "windows" {
+		return // symlink creation requires privileges on Windows
+	}
+	link := filepath.Join(root, "linkfile")
+	if err := os.Symlink(plain, link); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(link, "sub")
+	err := MkdirAllRealWithin(root, dir, 0o755)
+	if err == nil {
+		t.Fatalf("MkdirAllRealWithin through a link-to-file succeeded, want a refusal")
+	}
+	if !errors.Is(err, ErrNotDirectory) {
+		t.Fatalf("MkdirAllRealWithin(link-to-file) err = %v, want errors.Is(err, ErrNotDirectory)", err)
+	}
+}

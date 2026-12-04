@@ -20,6 +20,17 @@ import (
 )
 
 // ToolPolicy defines the security policy for a tool.
+//
+// The value set is CLOSED: [PolicyAlwaysAllow], [PolicyAlwaysDeny] and
+// [PolicyUserConfirm] are the only valid policies, as reported by
+// [ToolPolicy.Valid]. Every enforcement point treats any other value as
+// [PolicyUserConfirm] rather than as an implicit allow — [ParseToolPolicy]
+// already fails closed for an unrecognized string, and [ToolRegistry.Execute]
+// and [ToolRegistry.SetPolicyOverride] apply the same clamp to a numeric
+// value. A value outside the set can only reach the registry through an
+// untyped conversion, a configuration typo, or a constant defined by a
+// version newer than the running binary; none of those may execute a tool
+// without confirmation.
 type ToolPolicy int
 
 const (
@@ -30,6 +41,22 @@ const (
 	// PolicyUserConfirm always requires user confirmation before executing.
 	PolicyUserConfirm
 )
+
+// Valid reports whether p is one of the defined policy constants
+// ([PolicyAlwaysAllow], [PolicyAlwaysDeny], [PolicyUserConfirm]).
+//
+// The policy set is closed (see [ToolPolicy]); a false result means the value
+// is an untyped conversion, a typo, or a future constant, and every consumer
+// MUST treat it as the fail-closed [PolicyUserConfirm] instead of assuming the
+// zero value's "allow".
+func (p ToolPolicy) Valid() bool {
+	switch p {
+	case PolicyAlwaysAllow, PolicyAlwaysDeny, PolicyUserConfirm:
+		return true
+	default:
+		return false
+	}
+}
 
 // Tool is the unified interface for all tools (Core and MCP).
 //

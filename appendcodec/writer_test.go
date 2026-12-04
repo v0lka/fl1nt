@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -158,6 +159,152 @@ func requireClose(t *testing.T, w io.WriteCloser) {
 	t.Helper()
 	if err := w.Close(); err != nil {
 		t.Errorf("Close: %v", err)
+	}
+}
+
+// TestVerifySameFile pins the identity half of the registry join: the key is a
+// normalized path string (case-folded on Windows), so a key hit is not proof
+// that both paths name one file. The helper must accept the same file, refuse
+// a different one, refuse a path that has gone away, refuse a symlink that
+// appeared at the path (the append open never follows one), and refuse to
+// share when the live stream's own identity is unknown. Every refusal is a
+// *PathAliasError matching both ErrPathAlias and ErrLocked.
+func TestVerifySameFile(t *testing.T) {
+	dir := t.TempDir()
+	livePath := filepath.Join(dir, "live.log.gz")
+
+	live, err := os.OpenFile(livePath, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatalf("open live file: %v", err)
+	}
+	defer func() { _ = live.Close() }()
+	openInfo, err := live.Stat()
+	if err != nil {
+		t.Fatalf("stat live file: %v", err)
+	}
+
+	// Same path, same file: the join is allowed.
+	if err := verifySameFile(livePath, openInfo); err != nil {
+		t.Errorf("verifySameFile(same file) = %v, want nil", err)
+	}
+
+	// A different file behind another path: refused, and distinguishable.
+	otherPath := filepath.Join(dir, "other.log.gz")
+	writePlainFile(t, otherPath, "other\n")
+	err = verifySameFile(otherPath, openInfo)
+	if err == nil {
+		t.Fatal("verifySameFile(different file) = nil, want *PathAliasError")
+	}
+	if !errors.Is(err, ErrPathAlias) {
+		t.Errorf("errors.Is(err, ErrPathAlias) = false for %v", err)
+	}
+	if !errors.Is(err, ErrLocked) {
+		t.Errorf("errors.Is(err, ErrLocked) = false for %v, want the alias refusal to match the sharing sentinel too", err)
+	}
+	var aliasErr *PathAliasError
+	if !errors.As(err, &aliasErr) {
+		t.Fatalf("errors.As(err, *PathAliasError) = false for %v", err)
+	}
+	if aliasErr.Path != otherPath {
+		t.Errorf("PathAliasError.Path = %q, want %q", aliasErr.Path, otherPath)
+	}
+	if aliasErr.Err != nil {
+		t.Errorf("PathAliasError.Err = %v, want nil for a resolved mismatch", aliasErr.Err)
+	}
+
+	// A path that no longer names anything: fail closed, probe error kept.
+	gonePath := filepath.Join(dir, "gone.log.gz")
+	writePlainFile(t, gonePath, "gone\n")
+	gone, err := os.Open(gonePath)
+	if err != nil {
+		t.Fatalf("open gone-path file: %v", err)
+	}
+	goneInfo, err := gone.Stat()
+	if err != nil {
+		_ = gone.Close()
+		t.Fatalf("stat gone-path file: %v", err)
+	}
+	if err := gone.Close(); err != nil {
+		t.Fatalf("close gone-path file: %v", err)
+	}
+	if err := os.Remove(gonePath); err != nil {
+		t.Fatalf("remove %s: %v", gonePath, err)
+	}
+	err = verifySameFile(gonePath, goneInfo)
+	if !errors.Is(err, ErrPathAlias) || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("verifySameFile(removed path) = %v, want ErrPathAlias wrapping fs.ErrNotExist", err)
+	}
+	if !errors.As(err, &aliasErr) || aliasErr.Err == nil {
+		t.Errorf("verifySameFile(removed path) = %v, want a *PathAliasError carrying the probe error", err)
+	}
+
+	// A symlink at the final component: the append open refuses links, so a
+	// link that appeared later must not be accepted even when it resolves to
+	// the live file (Lstat reports the link's own identity).
+	//
+	// Symlink creation needs a privilege a restricted Windows runner may not
+	// grant; the case is logged and skipped there rather than failing the whole
+	// identity test, and it still runs on every platform that can create one.
+	linkPath := filepath.Join(dir, "link.log.gz")
+	if err := os.Symlink(livePath, linkPath); err != nil {
+		t.Logf("cannot create a symlink on this platform, skipping the link case: %v", err)
+	} else if err := verifySameFile(linkPath, openInfo); !errors.Is(err, ErrPathAlias) {
+		t.Errorf("verifySameFile(symlink to the live file) = %v, want ErrPathAlias", err)
+	}
+
+	// Fail closed: an open whose identity was never captured is not shareable.
+	if err := verifySameFile(livePath, nil); !errors.Is(err, ErrPathAlias) {
+		t.Errorf("verifySameFile(nil identity) = %v, want ErrPathAlias", err)
+	}
+}
+
+// TestOpenAppendSamePathSharesRefs pins the fast path the identity guard must
+// not disturb: for the compressed codecs a second OpenAppend on the SAME path
+// still joins the live registry entry, incrementing its refcount, and the last
+// Close retires it.
+func TestOpenAppendSamePathSharesRefs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "refs.log.gz")
+	key, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatalf("resolve path: %v", err)
+	}
+	key = filepath.Clean(key)
+
+	entry := func() *sharedStream {
+		streamRegistry.mu.Lock()
+		defer streamRegistry.mu.Unlock()
+		return streamRegistry.m[key]
+	}
+
+	w1, err := OpenAppend(path, CodecGzip, 0)
+	if err != nil {
+		t.Fatalf("OpenAppend 1: %v", err)
+	}
+	s1 := entry()
+	if s1 == nil || s1.refs != 1 {
+		_ = w1.Close()
+		t.Fatalf("registry after first open = %v, want one live stream with refs 1", s1)
+	}
+
+	w2, err := OpenAppend(path, CodecGzip, 0)
+	if err != nil {
+		_ = w1.Close()
+		t.Fatalf("second OpenAppend on the same path: %v, want the shared stream, got error", err)
+	}
+	s2 := entry()
+	if s2 == nil || s2 != s1 || s2.refs != 2 {
+		_ = w2.Close()
+		_ = w1.Close()
+		t.Fatalf("registry after second open = %v, want the first stream with refs 2", s2)
+	}
+
+	requireClose(t, w1)
+	if s := entry(); s != s1 || s.refs != 1 {
+		t.Errorf("registry after first Close = %v, want the shared stream with refs 1", s)
+	}
+	requireClose(t, w2)
+	if s := entry(); s != nil {
+		t.Errorf("registry entry survived the last Close: %v", s)
 	}
 }
 

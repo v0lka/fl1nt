@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
-	"syscall"
 	"time"
 
+	"github.com/v0lka/fl1nt/sysproc"
 	"github.com/v0lka/fl1nt/tools"
 )
 
@@ -183,18 +183,10 @@ func (t *BashExecTool) Execute(ctx context.Context, input json.RawMessage) (tool
 	// {command} placeholder — no shell, no quoting, no splice.
 	cmd := exec.CommandContext(timeoutCtx, t.invocation.Binary, t.invocation.Argv(command)...)
 
-	// Put the command and all children in a new process group so we can
-	// kill the entire tree on timeout (exec.CommandContext only kills the
-	// parent, leaving orphaned children that hold pipes open).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-
-	// Cancel kills the entire process group instead of just the parent.
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
+	// Put the command and all children in a new process group and wire Cancel
+	// to the guarded whole-group kill, so a timeout reaps the tree rather than
+	// orphaning children that hold pipes open.
+	confineProcessGroup(cmd)
 	// Grace period for pipe readers to drain after the process group is killed.
 	cmd.WaitDelay = t.timeouts.WaitDelay
 
@@ -244,4 +236,26 @@ func (t *BashExecTool) Execute(ctx context.Context, input json.RawMessage) (tool
 		Content: out.String(),
 		IsError: false,
 	}, nil
+}
+
+// confineProcessGroup puts cmd in its own process group and wires cmd.Cancel to
+// the guarded whole-group kill. A shell command may spawn a long-lived child
+// (a server, a compiler) that outlives the shell itself, so exec.CommandContext's
+// default kill — the parent only — would leave the descendants running and
+// holding the output pipes open:
+//
+//   - sysproc.SetProcessGroup makes the child its group leader, so the group is
+//     the whole tree's address.
+//   - sysproc.KillGroup is the same guarded group-kill KillTree uses. Cancel
+//     races os/exec's reaping goroutine, so it must not signal a numeric pid
+//     the kernel may already have reassigned: the helper signals nothing once
+//     the child has been reaped (its ownership guard) rather than delivering
+//     SIGKILL to an unrelated process that inherited the pid or process group.
+//     The residual check-to-kill window is documented on sysproc.KillGroup.
+//
+// It must be called before cmd.Start/Run (SysProcAttr only takes effect at
+// process creation).
+func confineProcessGroup(cmd *exec.Cmd) {
+	sysproc.SetProcessGroup(cmd)
+	cmd.Cancel = func() error { return sysproc.KillGroup(cmd) }
 }

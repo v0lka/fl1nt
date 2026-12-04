@@ -166,8 +166,14 @@ func (e *engine) Run(ctx context.Context, task string) (agent.ExecutorResult, er
 			}
 			e.events.ToolResult(i, idx, len(res.Content), res.Content, res.IsError)
 
-			// The finish tool ends the run with its answer.
-			if call.Name == "finish" {
+			// The finish tool ends the run with its answer — but only when it
+			// actually succeeded. The registry can return IsError=true with a
+			// nil Go error (prevalidation failure, policy denial, or
+			// FinishTool's own input-parse error), and treating that as
+			// completion would hand the diagnostic string back as the final
+			// answer. Fall through instead: the rejected call is recorded like
+			// any other failed tool call and the model gets to retry.
+			if call.Name == "finish" && !res.IsError {
 				e.events.Finishing(i, res.Content)
 				return agent.ExecutorResult{Output: res.Content, Steps: steps, Finished: true}, nil
 			}

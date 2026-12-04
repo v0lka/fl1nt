@@ -130,8 +130,17 @@ func ClearEnvVars() {
 	_ = os.Unsetenv("SSL_CERT_DIR")
 }
 
-// MaskURL replaces the password in a proxy URL with "***" for safe display,
-// returning the original string when parsing fails.
+// redactedURL stands in for a proxy URL that cannot be inspected. Showing the
+// original spelling is unsafe: a *url.Error's message and the raw string both
+// carry any embedded user:password.
+const redactedURL = "[redacted proxy URL]"
+
+// MaskURL replaces the password in a proxy URL with "***" for safe display.
+//
+// It never echoes a credential-bearing URL it could not inspect: when the
+// spelling cannot be parsed, the fixed placeholder [redactedURL] is returned
+// instead of the input. URLs that parse and carry no password are returned
+// unchanged — there is nothing to mask.
 //
 // Scheme-less URLs carrying credentials are masked too: url.Parse reads them
 // as opaque (the username becomes the "scheme", no User info), so they are
@@ -151,10 +160,22 @@ func MaskURL(rawURL string) string {
 	// Scheme-less credentials form: no "://" means url.Parse may have swallowed
 	// the username as a scheme (mirror of parseProxyURL's normalization).
 	if strings.Contains(rawURL, "://") {
+		if err != nil {
+			// An absolute URL that failed to parse may carry a password in a
+			// form we cannot inspect — never echo it.
+			return redactedURL
+		}
+		// Parsed and credential-free: nothing to mask.
 		return rawURL
 	}
 	parsed, err = url.Parse("http://" + rawURL)
 	if err != nil || parsed.User == nil {
+		// A userinfo section is the only place a password can live, and it
+		// requires an "@". Without one the spelling carries no secret; with
+		// one it cannot be shown safely.
+		if strings.Contains(rawURL, "@") {
+			return redactedURL
+		}
 		return rawURL
 	}
 	masked := maskUserInfo(parsed)
@@ -178,12 +199,18 @@ func maskUserInfo(u *url.URL) string {
 
 // stripCredentials removes the userinfo (user:password@) from a proxy URL so
 // the value can be exported to the process environment without leaking the
-// proxy secret to child processes. An unparseable or credential-less URL is
-// returned unchanged. This complements MaskURL, which masks for display
-// rather than removing for export.
+// proxy secret to child processes. A parsed credential-less URL is returned in
+// its original spelling; an unparseable URL returns "" — it cannot be proven
+// credential-free, and exporting it would hand user:password to every child
+// that reads HTTP(S)_PROXY (the proxy is then effectively unset for children,
+// the safe outcome). This complements MaskURL, which masks for display rather
+// than removing for export.
 func stripCredentials(rawURL string) string {
 	parsed, err := parseProxyURL(rawURL)
-	if err != nil || parsed.User == nil {
+	if err != nil {
+		return ""
+	}
+	if parsed.User == nil {
 		return rawURL
 	}
 	parsed.User = nil

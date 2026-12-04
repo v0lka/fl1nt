@@ -158,3 +158,70 @@ func TestOpenAppendNoneAllowsAliasedPath(t *testing.T) {
 		t.Errorf("file = %q, want both records", got)
 	}
 }
+
+// TestOpenAppendRejectsReplacedPath pins the file-identity guard of the
+// registry join: the registry is keyed on the normalized path string, so a
+// path that has come to name a DIFFERENT file (a rotator renamed a fresh file
+// into place while the old descriptor is still live) must not receive the
+// old stream's records. The join is refused with a *PathAliasError — matching
+// both ErrPathAlias and ErrLocked — instead of silently appending into the
+// renamed file, and the live writer keeps working. Unix-tagged because
+// renaming over an open, locked file is not portable to Windows.
+func TestOpenAppendRejectsReplacedPath(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "current.log.gz")
+
+	w, err := OpenAppend(path, CodecGzip, 0)
+	if err != nil {
+		t.Fatalf("OpenAppend 1: %v", err)
+	}
+	if _, err := w.Write([]byte("generation one\n")); err != nil {
+		_ = w.Close()
+		t.Fatalf("write: %v", err)
+	}
+
+	// Rotator-style replacement: the path now names a brand-new file while the
+	// original descriptor stays open (and locked) on the renamed-away inode.
+	replacement := filepath.Join(dir, "replacement.log.gz")
+	if werr := os.WriteFile(replacement, nil, 0o644); werr != nil {
+		_ = w.Close()
+		t.Fatalf("create replacement: %v", werr)
+	}
+	if rerr := os.Rename(replacement, path); rerr != nil {
+		_ = w.Close()
+		t.Fatalf("replace %s: %v", path, rerr)
+	}
+
+	w2, oerr := OpenAppend(path, CodecGzip, 0)
+	if oerr == nil {
+		_ = w2.Close()
+		_ = w.Close()
+		t.Fatal("OpenAppend on the replaced path succeeded, want *PathAliasError")
+	}
+	if !errors.Is(oerr, ErrPathAlias) {
+		_ = w.Close()
+		t.Errorf("errors.Is(err, ErrPathAlias) = false for %v", oerr)
+	}
+	if !errors.Is(oerr, ErrLocked) {
+		_ = w.Close()
+		t.Errorf("errors.Is(err, ErrLocked) = false for %v, want the alias refusal to match the sharing sentinel", oerr)
+	}
+	var aliasErr *PathAliasError
+	if !errors.As(oerr, &aliasErr) || aliasErr.Path != path {
+		_ = w.Close()
+		t.Errorf("errors.As(err, *PathAliasError) = false or wrong Path for %v", oerr)
+	}
+
+	// The refused open must not have disturbed the live writer, which still
+	// appends to the file it was opened on.
+	if _, werr := w.Write([]byte("generation two\n")); werr != nil {
+		_ = w.Close()
+		t.Fatalf("write after refused open: %v", werr)
+	}
+	requireClose(t, w)
+
+	// The replacement file was never written to.
+	if data, rerr := os.ReadFile(path); rerr != nil || len(data) != 0 {
+		t.Errorf("replacement file = %q (err %v), want it untouched", data, rerr)
+	}
+}

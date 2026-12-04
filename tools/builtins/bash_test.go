@@ -5,9 +5,12 @@ package builtins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -308,5 +311,48 @@ func TestBashExecTool_WorkingDirectory(t *testing.T) {
 
 	if resolvedGot != resolvedTmpDir {
 		t.Errorf("expected working directory %q, got %q", resolvedTmpDir, resolvedGot)
+	}
+}
+
+// TestConfineProcessGroupWiresGuardedKill pins the bash tool's cancellation
+// path. Cancel is the guarded sysproc.KillGroup over the command's own process
+// group, not a raw syscall.Kill(-pid): a cancel that races os/exec's reaping
+// goroutine must not deliver SIGKILL to whatever inherited the pid, and a live
+// cancel must still reap the whole tree (the background child holds the pipes).
+func TestConfineProcessGroupWiresGuardedKill(t *testing.T) {
+	// Reaped case: the ownership guard makes the late Cancel a no-op. Without
+	// it the group kill fails (ESRCH) and the fallback reports ErrProcessDone.
+	reaped := exec.CommandContext(context.Background(), "sh", "-c", "exit 0")
+	confineProcessGroup(reaped)
+	if reaped.Cancel == nil {
+		t.Fatal("confineProcessGroup left cmd.Cancel nil")
+	}
+	if reaped.SysProcAttr == nil || !reaped.SysProcAttr.Setpgid {
+		t.Fatalf("confineProcessGroup did not give the command its own process group: %+v", reaped.SysProcAttr)
+	}
+	if err := reaped.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := reaped.Wait(); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if err := reaped.Cancel(); err != nil {
+		t.Errorf("Cancel after Wait = %v, want nil (ownership guard)", err)
+	}
+
+	// Live case: Cancel terminates the command and its descendants.
+	live := exec.CommandContext(context.Background(), "sh", "-c", "sleep 30 & wait")
+	confineProcessGroup(live)
+	if err := live.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	pgid := live.Process.Pid
+	defer func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) }()
+	if err := live.Cancel(); err != nil {
+		t.Errorf("Cancel on a live command = %v, want nil", err)
+	}
+	var exitErr *exec.ExitError
+	if err := live.Wait(); !errors.As(err, &exitErr) {
+		t.Fatalf("Wait = %v, want *exec.ExitError from the group SIGKILL", err)
 	}
 }

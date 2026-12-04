@@ -192,7 +192,7 @@ Report findings as a structured list. Do not modify files.
 | `skills` | Optional. Empty, or a comma-list of skill names with the same shape as `name`; validated at parse time (`validateSkillsField`). |
 | unknown keys | Silently ignored — not-yet-supported frontmatter fields do not break parsing. |
 
-A profile whose `name` does not match its parent directory name is rejected. A missing opening or closing `---` frontmatter delimiter is a parse error; the `---` must be at the start of a line so that `---` inside YAML string values is not mistaken for a delimiter.
+A profile whose `name` does not match its parent directory name is rejected. A missing opening or closing `---` frontmatter delimiter is a parse error. The opening delimiter must be the document's first line (only an optional UTF-8 BOM and at most one leading blank line may precede it), each delimiter must occupy a whole line (`---`, optional spaces/tabs, an optional `\r`, then `\n`), and `---` inside a YAML string value is not mistaken for a delimiter. The exact grammar is in [specs/domains/agents.md](../specs/domains/agents.md).
 
 ### ParseAgent
 

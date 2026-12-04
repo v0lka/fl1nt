@@ -46,14 +46,15 @@ host config → proxy.Config
 - A configured URL is normalized (missing scheme becomes `http`), restricted to `http`/`https`/`socks5`, and required to carry a host. Parse failures surface only the underlying reason, never the raw URL, so a proxy password cannot leak into logs or RPC errors.
 - Bypass matching is centralized in `BypassMatcher`: entries are trimmed and lowercased; matching is on the hostname without a port; an exact entry matches that host, a `*.` entry every subdomain.
 - When `TLSCertDir` is set, the transport trusts the system pool **plus** every `.pem`/`.crt` file in that directory. Unreadable or non-PEM files are warned and skipped; a directory with no usable certificate leaves the system pool in force rather than failing the dial.
-- `MaskURL` renders a proxy URL safe for UI display (credentials masked).
+- `MaskURL` renders a proxy URL safe for UI display (the password is replaced by `***`). A URL that cannot be inspected is never echoed: when parsing fails it returns the fixed `[redacted proxy URL]` placeholder, because the raw spelling and a `*url.Error` message both carry an embedded `user:password`. A parsed credential-less URL is returned unchanged.
 
 ## Invariants
 
 - `BuildTransport` returns `(nil, nil)` for a disabled section or empty URL — nil transport means dial directly, never error.
 - Bypass semantics have exactly one implementation (`BypassMatcher`); the host computes the bypass verdict with it and hands the TLS pin resolvers a `DialPolicy{ProxyActive, TargetBypassed}`, so a bypassed host both dials direct and re-arms its pin.
-- Errors never echo the raw proxy URL.
-- `SetEnvVars`/`ClearEnvVars` are the export pair, gated by `Config.Enabled`/`Config.URL` (the `Config.SetGlobalEnv` flag is the host's own switch for calling them): when enabled, `HTTP_PROXY`/`HTTPS_PROXY` (both cases) carry the URL with the userinfo **stripped**, `NO_PROXY`/`no_proxy` the bypass list (written only when the list is non-empty), `SSL_CERT_DIR` the CA directory; a disabled or URL-less config clears the whole set so a stopped proxy does not keep routing child processes.
+- Errors never echo the raw proxy URL: parse failures surface only the underlying reason (`*url.Error.Err`), never the raw spelling with its userinfo.
+- `stripCredentials` (used by `SetEnvVars`) returns an empty value for an unparseable URL — it cannot be proven credential-free, so nothing is exported to the child environment (the proxy is then effectively unset for children instead of leaking `user:password`).
+- `SetEnvVars`/`ClearEnvVars` are the export pair, gated by `Config.Enabled`/`Config.URL` (the `Config.SetGlobalEnv` flag is the host's own switch for calling them): when enabled, `HTTP_PROXY`/`HTTPS_PROXY` (both cases) carry the URL with the userinfo **stripped** (an unparseable URL yields an empty value, never the raw spelling), `NO_PROXY`/`no_proxy` the bypass list (written only when the list is non-empty), `SSL_CERT_DIR` the CA directory; a disabled or URL-less config clears the whole set so a stopped proxy does not keep routing child processes.
 - The package never imports an engine or host module.
 
 ## Configuration

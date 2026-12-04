@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1058,4 +1060,252 @@ func TestNewResolverContext_NilContextMeansBackground(t *testing.T) {
 		t.Fatalf("NewResolverContext(nil, %q): %v", root, err)
 	}
 	assertIgnored(t, r, joinRel(root, "build/out.o"), true)
+}
+
+// TestReadIgnoreFile_ByteLimitExceeded verifies that an ignore file larger than
+// the per-file byte cap fails the build instead of being loaded partially.
+func TestReadIgnoreFile_ByteLimitExceeded(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	// ~1.2 MiB of comment lines: above the 1 MiB per-file cap, but well under
+	// the rule cap (comments compile to no rules).
+	var b strings.Builder
+	line := strings.Repeat("x", 4096)
+	for i := 0; i < 300; i++ {
+		b.WriteString("# ")
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	writeFile(t, root, ".gitignore", b.String())
+
+	if _, err := NewResolver(root); err == nil {
+		t.Fatal("expected an error for an ignore file above the per-file byte cap")
+	} else if !strings.Contains(err.Error(), "byte limit") {
+		t.Errorf("error = %v, want an error mentioning the byte limit", err)
+	}
+}
+
+// TestReadIgnoreFile_RuleLimitExceeded verifies that an ignore file with more
+// compiled rules than the per-file cap fails the build instead of applying a
+// truncated rule set.
+func TestReadIgnoreFile_RuleLimitExceeded(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	var b strings.Builder
+	for i := 0; i <= maxIgnoreFileRules; i++ {
+		fmt.Fprintf(&b, "pattern-%d\n", i)
+	}
+	writeFile(t, root, ".gitignore", b.String())
+
+	if _, err := NewResolver(root); err == nil {
+		t.Fatal("expected an error for an ignore file above the per-file rule cap")
+	} else if !strings.Contains(err.Error(), "rule limit") {
+		t.Errorf("error = %v, want an error mentioning the rule limit", err)
+	}
+}
+
+// TestReadIgnoreFile_CancelledContext verifies that readIgnoreFile aborts on a
+// done context and wraps context.Canceled so callers can match it with
+// errors.Is.
+func TestReadIgnoreFile_CancelledContext(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, ".gitignore", "build/\n")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := readIgnoreFile(ctx, joinRel(root, ".gitignore"), "", ".gitignore", &ignoreLoadBudget{})
+	if err == nil {
+		t.Fatal("expected an error from a cancelled context")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error must wrap context.Canceled, got %v", err)
+	}
+}
+
+// TestReadIgnoreFile_NormalFile guards that streaming with limits leaves the
+// parsing behaviour for ordinary files unchanged.
+func TestReadIgnoreFile_NormalFile(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeFile(t, root, ".gitignore", "# comment\nbuild/\n*.log\n!keep.log\n\n")
+
+	pats, err := readIgnoreFile(context.Background(), joinRel(root, ".gitignore"), "", ".gitignore", &ignoreLoadBudget{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(pats) != 2 {
+		t.Fatalf("len(patterns) = %d, want 2: %+v", len(pats), pats)
+	}
+	if !pats[0].dirOnly || pats[0].origin != gitIgnoreFile {
+		t.Errorf("first pattern = %+v, want a dirOnly .gitignore rule", pats[0])
+	}
+	if pats[1].origin != gitIgnoreFile || pats[1].glob != "**/*.log" {
+		t.Errorf("second pattern = %+v, want origin .gitignore glob **/*.log", pats[1])
+	}
+}
+
+// TestResolverIgnored_FailsClosedOnUnresolvablePath pins the fail-closed rule
+// for a path whose real location cannot be proven (an unreadable ancestor): it
+// is treated as ignored instead of silently reported as "not ignored", which
+// would disable every rule for it.
+func TestResolverIgnored_FailsClosedOnUnresolvablePath(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("locked/\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(.gitignore): %v", err)
+	}
+	r, err := NewResolver(root)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	locked := filepath.Join(root, "locked")
+	if err := os.Mkdir(locked, 0o755); err != nil {
+		t.Fatalf("Mkdir(%q): %v", locked, err)
+	}
+	child := filepath.Join(locked, "file.txt")
+	if err := os.WriteFile(child, []byte("x"), 0o644); err != nil {
+		t.Fatalf("WriteFile(%q): %v", child, err)
+	}
+	lockPermissionDir(t, locked)
+
+	if !r.Ignored(child, false) {
+		t.Fatalf("Resolver.Ignored(%q) = false; want true (fail closed on an unresolvable path)", child)
+	}
+	if !r.IgnoredByAIIgnore(child, false) {
+		t.Fatalf("Resolver.IgnoredByAIIgnore(%q) = false; want true (fail closed)", child)
+	}
+}
+
+// TestMultiIgnored_FailsClosedOnUnresolvablePath is the multi-root half: when
+// no root can decide containment because resolution failed, the path is hidden.
+func TestMultiIgnored_FailsClosedOnUnresolvablePath(t *testing.T) {
+	root := t.TempDir()
+	m, err := NewMulti(nil, root)
+	if err != nil {
+		t.Fatalf("NewMulti: %v", err)
+	}
+	locked := filepath.Join(root, "locked")
+	if err := os.Mkdir(locked, 0o755); err != nil {
+		t.Fatalf("Mkdir(%q): %v", locked, err)
+	}
+	child := filepath.Join(locked, "file.txt")
+	if err := os.WriteFile(child, []byte("x"), 0o644); err != nil {
+		t.Fatalf("WriteFile(%q): %v", child, err)
+	}
+	lockPermissionDir(t, locked)
+
+	if !m.Ignored(child, false) {
+		t.Fatalf("Multi.Ignored(%q) = false; want true (fail closed)", child)
+	}
+}
+
+// TestNewResolver_UnresolvableRootFailsClosed pins the construction-side half
+// of the fail-closed rule: the resolver root is canonicalized with the STRICT
+// symlink resolution, so a root whose existing prefix cannot be inspected is a
+// construction error. Degrading to the caller's raw spelling here would pin the
+// resolver to an unresolved root while Ignored resolves query paths — the
+// path-form mismatch that leaks every ignored file as "not ignored" (see
+// TestResolver_SymlinkedRootDoesNotLeak).
+func TestNewResolver_UnresolvableRootFailsClosed(t *testing.T) {
+	base := t.TempDir()
+	locked := filepath.Join(base, "locked")
+	root := filepath.Join(locked, "root")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", root, err)
+	}
+	lockPermissionDir(t, locked)
+
+	if _, err := NewResolverWithOptionsContext(context.Background(), root, Options{}); err == nil {
+		t.Fatalf("NewResolverWithOptionsContext(%q) error = nil; want a fail-closed resolution error", root)
+	}
+	if _, err := NewMulti(nil, root); err == nil {
+		t.Fatalf("NewMulti(nil, %q) error = nil; want a fail-closed resolution error", root)
+	}
+}
+
+// TestIgnored_RelativeSpellingIsNotIgnored pins the "decided outside" side of
+// the fail-closed rule: a relative spelling names no location, so it cannot be
+// inside an absolute root and must be reported as NOT ignored. Answering
+// "ignored" (the naive fail-closed reading) would hide every relative query —
+// a silent listing outage rather than a security decision.
+func TestIgnored_RelativeSpellingIsNotIgnored(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, ".gitignore", "*.log\n")
+	writeFile(t, root, ".aiignore", "*.secret\n")
+	touchFile(t, root, "app.log")
+	touchFile(t, root, "creds.secret")
+
+	r, err := NewResolver(root)
+	if err != nil {
+		t.Fatalf("NewResolver: %v", err)
+	}
+	m, err := NewMulti(nil, root)
+	if err != nil {
+		t.Fatalf("NewMulti: %v", err)
+	}
+
+	for _, rel := range []string{"app.log", "creds.secret", filepath.Join("sub", "app.log")} {
+		if r.Ignored(rel, false) {
+			t.Errorf("Resolver.Ignored(%q) = true; want false (a relative spelling is outside every absolute root)", rel)
+		}
+		if r.IgnoredByAIIgnore(rel, false) {
+			t.Errorf("Resolver.IgnoredByAIIgnore(%q) = true; want false", rel)
+		}
+		if m.Ignored(rel, false) {
+			t.Errorf("Multi.Ignored(%q) = true; want false", rel)
+		}
+		if m.IgnoredByAIIgnore(rel, false) {
+			t.Errorf("Multi.IgnoredByAIIgnore(%q) = true; want false", rel)
+		}
+	}
+
+	// The absolute forms of the same files are still ignored: the guard only
+	// reclassifies spellings that name no location.
+	if !r.Ignored(filepath.Join(root, "app.log"), false) {
+		t.Error("Resolver.Ignored(abs app.log) = false; want true")
+	}
+}
+
+// TestDecidedOutside pins the classification that keeps a cross-volume verdict
+// from being mistaken for an undecidable one: only pathutil.ErrDifferentVolume
+// decides the question "outside"; an inspection failure must stay undecidable
+// (fail closed). The volume case itself needs Windows volume names, so this
+// pins the mapping rather than producing the error.
+func TestDecidedOutside(t *testing.T) {
+	wrapped := fmt.Errorf("pathutil: cannot determine containment (child): %w", pathutil.ErrDifferentVolume)
+	if !decidedOutside(wrapped) {
+		t.Error("decidedOutside(wrapped ErrDifferentVolume) = false; want true")
+	}
+	if !decidedOutside(pathutil.ErrDifferentVolume) {
+		t.Error("decidedOutside(ErrDifferentVolume) = false; want true")
+	}
+	if decidedOutside(fmt.Errorf("resolve: %w", fs.ErrPermission)) {
+		t.Error("decidedOutside(permission error) = true; want false (an uninspectable path must stay undecidable)")
+	}
+	if decidedOutside(nil) {
+		t.Error("decidedOutside(nil) = true; want false")
+	}
+}
+
+// lockPermissionDir removes every permission bit from dir and skips the test
+// when the platform does not let mode bits deny access. Windows maps them onto
+// the read-only file attribute, which neither stops a directory being read nor
+// its children being looked up, and a privileged user bypasses them everywhere.
+// The probe asks for a permission error on a child of dir, so a test that
+// asserts a resolution failure is skipped instead of failing on a platform that
+// cannot produce one.
+func lockPermissionDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Chmod(dir, 0o000); err != nil {
+		t.Skipf("cannot deny access by mode on this platform: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if _, err := os.Lstat(filepath.Join(dir, "probe")); !errors.Is(err, os.ErrPermission) {
+		t.Skip("mode bits do not deny directory access on this platform")
+	}
 }

@@ -510,3 +510,41 @@ func TestSystemPromptBuilder_DynamicReplacesData(t *testing.T) {
 		t.Errorf("Build() = %q, want %q", result, want)
 	}
 }
+
+// TestApplySubstitutions_OverlappingKeysDeterministic pins two properties the
+// trusted-substitution pass must have regardless of Go's random map iteration
+// order: a longer placeholder is never shadowed by one of its prefixes, and
+// repeated builds of the same builder produce identical output.
+func TestApplySubstitutions_OverlappingKeysDeterministic(t *testing.T) {
+	t.Parallel()
+
+	b := NewBuilder().
+		Core("AB").
+		Replace("A", "a").
+		Replace("AB", "ab")
+
+	const want = "ab"
+	for i := 0; i < 100; i++ {
+		if got := b.Build(); got != want {
+			t.Fatalf("Build() run %d = %q, want %q (prefix key shadowed the longer key)", i, got, want)
+		}
+	}
+}
+
+// TestApplySubstitutions_NestedStillResolves guards that the deterministic
+// single-scan-per-pass substitution still resolves a placeholder introduced by
+// another placeholder's value across passes.
+func TestApplySubstitutions_NestedStillResolves(t *testing.T) {
+	t.Parallel()
+
+	got := NewBuilder().
+		Core("PREAMBLE").
+		Replace("PREAMBLE", "Conversation:\nRECENT-CONVERSATION").
+		Replace("RECENT-CONVERSATION", "user: hello").
+		Build()
+
+	want := "Conversation:\nuser: hello"
+	if got != want {
+		t.Errorf("Build() = %q, want %q", got, want)
+	}
+}

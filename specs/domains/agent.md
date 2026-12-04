@@ -102,6 +102,10 @@ engine executor loop
   → FinishTool call ends the task
 ```
 
+## Finish tool contract
+
+`FinishTool.Execute` requires `answer` to be a JSON string. A missing field, an explicit `null`, or a non-string value is an invalid call (`IsError == true`, with `validation error: answer is required and must be a string` for a missing/null answer and the parse error for a non-string one) — a model that omits the answer has not finished and must not be reported as success with empty content. An explicitly supplied empty string (`"answer": ""`) is the boundary case and is valid: `IsError == false` with empty content. Invalid JSON is likewise reported as an invalid call.
+
 ## Invariants
 
 - The package defines types, sentinels, defaults and the finish tool ONLY — no loop, no registry, no provider. It is the floor both engines consume; engine changes that want to touch shared types come here first.

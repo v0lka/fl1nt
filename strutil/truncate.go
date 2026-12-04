@@ -20,7 +20,11 @@ func HasVisibleContent(s string) bool {
 	return strings.TrimRight(s, InvisibleTrimSet) != ""
 }
 
-// TruncateUTF8 truncates s to at most maxChars runes, appending "…" if truncated.
+// TruncateUTF8 truncates s to at most maxChars runes, appending "…" if
+// truncated — with one documented exception: maxChars == 1 leaves no room for
+// both a kept rune and the ellipsis, so the result is that single rune plus
+// "…" (two runes, one above the nominal budget). A maxChars of zero or less
+// returns the empty string.
 func TruncateUTF8(s string, maxChars int) string {
 	if maxChars <= 0 {
 		return ""

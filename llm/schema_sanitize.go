@@ -39,7 +39,10 @@ func getTypes(typeVal any) []string {
 //   - Resolves $ref references against $defs/definitions
 //   - Filters out forbidden JSON Schema keywords ($schema, $id, $comment, $defs, definitions, default, examples)
 //   - Infers "type": "object" when properties or required are present but type is missing
-//   - Closes objects and object members of type unions recursively with "additionalProperties": false
+//   - Closes objects and object members of type unions recursively with "additionalProperties": false,
+//     except where the caller declared additionalProperties explicitly (true or a subschema) —
+//     that declaration describes a free-form object and is preserved; the caller must then
+//     disable strict mode for the tool (see sanitizeToolSchemaForResponses)
 //   - Ensures the required array contains ALL property names from properties
 //   - Removes required entries that reference non-existent properties
 func SanitizeSchemaForOpenAI(raw json.RawMessage) json.RawMessage {
@@ -58,7 +61,8 @@ func SanitizeSchemaForOpenAI(raw json.RawMessage) json.RawMessage {
 //   - Resolves $ref references against $defs/definitions
 //   - Filters out forbidden JSON Schema keywords ($schema, $id, $comment, $defs, definitions, default, examples)
 //   - Infers "type": "object" when properties or required are present but type is missing
-//   - Adds "additionalProperties": false to all object-type schemas (recursively)
+//   - Adds "additionalProperties": false to all object-type schemas (recursively), except where
+//     the caller declared additionalProperties explicitly — that declaration is preserved
 //   - Preserves the caller's required list, dropping only entries that reference non-existent properties
 func SanitizeSchemaForOpenAINonStrict(raw json.RawMessage) json.RawMessage {
 	return sanitizeSchemaForOpenAI(raw, false)
@@ -69,6 +73,25 @@ func SanitizeSchemaForOpenAINonStrict(raw json.RawMessage) json.RawMessage {
 // property listed in required); when false it preserves the caller's
 // optionality (see SanitizeSchemaForOpenAINonStrict).
 func sanitizeSchemaForOpenAI(raw json.RawMessage, strict bool) json.RawMessage {
+	return sanitizeSchemaForOpenAIReporting(raw, strict, nil)
+}
+
+// schemaOpenness accumulates whether a schema contains an object node whose
+// members cannot be enumerated, i.e. one that OpenAI strict mode cannot
+// describe. A nil receiver is allowed and records nothing.
+type schemaOpenness struct{ open bool }
+
+func (o *schemaOpenness) markOpen() {
+	if o != nil {
+		o.open = true
+	}
+}
+
+// sanitizeSchemaForOpenAIReporting is sanitizeSchemaForOpenAI that also reports
+// free-form object nodes through openness. Being free-form is a property of the
+// schema the caller declared, not of the normalization: it is detected here
+// because this walk already sees every node after $ref resolution.
+func sanitizeSchemaForOpenAIReporting(raw json.RawMessage, strict bool, openness *schemaOpenness) json.RawMessage {
 	if len(raw) == 0 {
 		return raw
 	}
@@ -79,8 +102,32 @@ func sanitizeSchemaForOpenAI(raw json.RawMessage, strict bool) json.RawMessage {
 	}
 
 	defs := extractDefs(schema)
-	sanitized := sanitizeOpenAISchemaWithDefs(schema, defs, strict)
+	sanitized := sanitizeOpenAISchemaWithDefs(schema, defs, strict, openness)
 	return marshalPreservingKeyOrder(raw, sanitized)
+}
+
+// sanitizeToolSchemaForResponses prepares a tool's input schema for the
+// Responses API and reports whether the tool may be sent with strict function
+// calling. An empty schema is strict: the caller installs the default closed
+// object for it.
+//
+// A tool whose schema contains a free-form object must be sent non-strict. The
+// Responses path sets strict=true unconditionally, and a strict schema cannot
+// describe an object with unknown members — the endpoint's constrained decoder
+// can only emit the closed empty object the normalizer produced, so the model
+// sends {} for a field whose whole purpose is to carry arguments. That is
+// exactly how batch's calls[].input arrives empty on the subscription endpoint
+// while the same tool works over Chat Completions, which never sends strict.
+func sanitizeToolSchemaForResponses(raw json.RawMessage) (schema json.RawMessage, strict bool) {
+	openness := &schemaOpenness{}
+	sanitized := sanitizeSchemaForOpenAIReporting(raw, true, openness)
+	if !openness.open {
+		return sanitized, true
+	}
+	// Non-strict normalization keeps optional parameters optional; promoting
+	// them to required on a tool that is already outside strict mode only
+	// invites malformed arguments.
+	return SanitizeSchemaForOpenAINonStrict(raw), false
 }
 
 // extractDefs pulls $defs or definitions from the schema for $ref resolution.
@@ -458,7 +505,7 @@ func safeFallbackSchema() map[string]any {
 // function calling, carrying top-level definitions for $ref resolution. When
 // strict is true it enforces strict-mode required semantics; when false it
 // preserves the caller's optional parameters.
-func sanitizeOpenAISchemaWithDefs(schema, defs map[string]any, strict bool) map[string]any {
+func sanitizeOpenAISchemaWithDefs(schema, defs map[string]any, strict bool, openness *schemaOpenness) map[string]any {
 	if schema == nil {
 		return nil
 	}
@@ -496,8 +543,33 @@ func sanitizeOpenAISchemaWithDefs(schema, defs map[string]any, strict bool) map[
 
 	// Strict Responses also applies object constraints to nullable objects and other type unions.
 	if isObjectType || (strict && slices.Contains(types, "object")) {
-		// ALWAYS force additionalProperties to false
-		result["additionalProperties"] = false
+		// A free-form object is one whose members are not enumerable: the caller
+		// declared "additionalProperties": true or a subschema, or declared no
+		// members at all. Such a node cannot be described by strict mode, so it is
+		// reported and the Responses path sends the tool non-strict (see
+		// sanitizeToolSchemaForResponses). A declared open object is additionally
+		// preserved verbatim: rewriting it to false told the model the object
+		// accepts nothing, which is how batch's calls[].input and e2s_step's
+		// state_patch arrived as {}. Undeclared freedom is still closed below, so
+		// this function keeps emitting strict-valid schemas.
+		declaredOpen := false
+		switch v := result["additionalProperties"].(type) {
+		case bool:
+			declaredOpen = v
+		case map[string]any:
+			declaredOpen = true
+			result["additionalProperties"] = sanitizeOpenAISchemaWithDefs(v, defs, strict, openness)
+		case nil:
+			_, declaredProps := result["properties"]
+			if !declaredProps {
+				openness.markOpen()
+			}
+		}
+		if declaredOpen {
+			openness.markOpen()
+		} else {
+			result["additionalProperties"] = false
+		}
 
 		// Ensure properties exists
 		if _, hasProps := result["properties"].(map[string]any); !hasProps {
@@ -575,7 +647,7 @@ func sanitizeOpenAISchemaWithDefs(schema, defs map[string]any, strict bool) map[
 		newProps := make(map[string]any)
 		for propName, propVal := range props {
 			if propMap, ok := propVal.(map[string]any); ok {
-				newProps[propName] = sanitizeOpenAISchemaWithDefs(propMap, defs, strict)
+				newProps[propName] = sanitizeOpenAISchemaWithDefs(propMap, defs, strict, openness)
 			} else {
 				newProps[propName] = propVal
 			}
@@ -587,12 +659,12 @@ func sanitizeOpenAISchemaWithDefs(schema, defs map[string]any, strict bool) map[
 	if items, ok := result["items"]; ok {
 		switch v := items.(type) {
 		case map[string]any:
-			result["items"] = sanitizeOpenAISchemaWithDefs(v, defs, strict)
+			result["items"] = sanitizeOpenAISchemaWithDefs(v, defs, strict, openness)
 		case []any:
 			newItems := make([]any, len(v))
 			for i, item := range v {
 				if itemMap, ok := item.(map[string]any); ok {
-					newItems[i] = sanitizeOpenAISchemaWithDefs(itemMap, defs, strict)
+					newItems[i] = sanitizeOpenAISchemaWithDefs(itemMap, defs, strict, openness)
 				} else {
 					newItems[i] = item
 				}
@@ -607,7 +679,7 @@ func sanitizeOpenAISchemaWithDefs(schema, defs map[string]any, strict bool) map[
 			newArr := make([]any, len(arr))
 			for i, item := range arr {
 				if itemMap, ok := item.(map[string]any); ok {
-					newArr[i] = sanitizeOpenAISchemaWithDefs(itemMap, defs, strict)
+					newArr[i] = sanitizeOpenAISchemaWithDefs(itemMap, defs, strict, openness)
 				} else {
 					newArr[i] = item
 				}

@@ -102,3 +102,32 @@ func OpenFileNoFollow(path string, flag int, perm fs.FileMode) (*os.File, error)
 	}
 	return os.NewFile(uintptr(fd), path), nil
 }
+
+// OpenDir opens path for reading as a DIRECTORY, without ever blocking and
+// without a Stat→Open window. The open is O_NONBLOCK, so a FIFO planted at
+// path returns immediately instead of waiting for a writer, and the
+// already-open descriptor is fstat-checked to be a directory: a non-directory
+// target (regular file, FIFO, socket, device) is closed and refused with a
+// *fs.PathError wrapping ErrNotDirectory. What is listed is therefore exactly
+// what was checked.
+//
+// It is the safe replacement for os.Open when the caller intends to call
+// ReadDir on a user-controlled path: os.Open blocks on a FIFO and does not
+// require the target to be a directory, so the type error would only surface
+// from the first ReadDir.
+func OpenDir(path string) (*os.File, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		_ = syscall.Close(fd)
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		_ = syscall.Close(fd)
+		return nil, &fs.PathError{Op: "open", Path: path, Err: ErrNotDirectory}
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}

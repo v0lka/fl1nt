@@ -126,3 +126,28 @@ func OpenFileNoFollow(path string, flag int, perm fs.FileMode) (*os.File, error)
 	}
 	return f, nil
 }
+
+// OpenDir opens path for reading as a DIRECTORY. Windows named pipes live in
+// the \\.\pipe\ namespace and cannot appear at a filesystem path, so no
+// non-blocking dance is needed; the handle is stat-checked to be a directory
+// and anything else is closed and refused with a *fs.PathError wrapping
+// ErrNotDirectory. It is the safe replacement for os.Open when the caller
+// intends to call ReadDir on a user-controlled path (os.Open does not require
+// the target to be a directory, so the type error would only surface from the
+// first ReadDir).
+func OpenDir(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	if !st.IsDir() {
+		_ = f.Close()
+		return nil, &fs.PathError{Op: "open", Path: path, Err: ErrNotDirectory}
+	}
+	return f, nil
+}

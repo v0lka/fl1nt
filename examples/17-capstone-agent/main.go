@@ -294,7 +294,12 @@ func (e *engine) Run(ctx context.Context, task string) (agent.ExecutorResult, er
 			}
 			e.events.ToolResult(i, idx, len(r.Content), r.Content, r.IsError)
 
-			if call.Name == "finish" {
+			// Finish ends the run with its answer — only on success. A result
+			// with IsError=true (prevalidation failure, policy denial,
+			// FinishTool's input-parse error) arrives with a nil Go error, so
+			// it must be recorded as a failed step and the loop continued;
+			// otherwise its diagnostic text becomes the final answer.
+			if call.Name == "finish" && !r.IsError {
 				e.events.Finishing(i, r.Content)
 				return agent.ExecutorResult{Output: r.Content, Steps: steps, Finished: true}, nil
 			}

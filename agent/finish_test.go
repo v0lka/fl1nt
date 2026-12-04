@@ -66,6 +66,50 @@ func TestFinishTool_Execute_InvalidJSON(t *testing.T) {
 	}
 }
 
+// TestFinishTool_Execute_AnswerValidation pins the required-answer boundary:
+// a missing key, an explicit JSON null, and a non-string value are invalid
+// calls (IsError=true), while an explicitly supplied empty string is a valid
+// answer (IsError=false, empty content).
+func TestFinishTool_Execute_AnswerValidation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		input       string
+		wantIsError bool
+		wantContent string
+	}{
+		{name: "missing key", input: `{}`, wantIsError: true},
+		{name: "explicit null", input: `{"answer":null}`, wantIsError: true},
+		{name: "wrong type number", input: `{"answer":42}`, wantIsError: true},
+		{name: "wrong type object", input: `{"answer":{"text":"x"}}`, wantIsError: true},
+		{name: "empty string is valid", input: `{"answer":""}`, wantContent: ""},
+		{name: "valid string", input: `{"answer":"done"}`, wantContent: "done"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			result, err := NewFinishTool().Execute(context.Background(), json.RawMessage(tt.input))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result.IsError != tt.wantIsError {
+				t.Fatalf("IsError = %v, want %v (content %q)", result.IsError, tt.wantIsError, result.Content)
+			}
+			if tt.wantIsError {
+				if result.Content == "" {
+					t.Error("expected non-empty error content")
+				}
+				return
+			}
+			if result.Content != tt.wantContent {
+				t.Errorf("Content = %q, want %q", result.Content, tt.wantContent)
+			}
+		})
+	}
+}
+
 func TestFinishTool_IsUntrusted(t *testing.T) {
 	ft := NewFinishTool()
 	if ft.IsUntrusted() {

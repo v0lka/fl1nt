@@ -131,6 +131,32 @@ func stripProxy(base http.RoundTripper) http.RoundTripper {
 	return base
 }
 
+// redactedURLForDisplay renders a parsed URL for an error message without the
+// parts that commonly carry a secret: userinfo is dropped and the query and
+// fragment are removed. It is what FetchFingerprint prints instead of the raw
+// spelling, so an operator-supplied URL (which may embed an API key in its
+// userinfo or query) never reaches a log or an RPC error.
+func redactedURLForDisplay(u *url.URL) string {
+	if u == nil {
+		return "[redacted URL]"
+	}
+	clean := *u
+	clean.User = nil
+	clean.RawQuery = ""
+	clean.Fragment = ""
+	return clean.Redacted()
+}
+
+// urlErrorReason extracts the underlying cause of a *url.Error; its message
+// embeds the full URL, which must not be echoed.
+func urlErrorReason(err error) error {
+	var uerr *url.Error
+	if errors.As(err, &uerr) && uerr.Err != nil {
+		return uerr.Err
+	}
+	return errors.New("invalid URL")
+}
+
 // TargetHost returns the hostname (no port, no scheme) of rawURL, or "" when
 // the URL is empty or unparseable — the bypass-matching key every dial path
 // derives from a provider base URL.
@@ -180,10 +206,17 @@ func pinnedTransport(base http.RoundTripper, pin string, logger *slog.Logger) *h
 // Clone's side effect: it runs the base's lazy HTTP/2 setup, populating
 // base.TLSClientConfig with the default h2 list when nil; the config is
 // deep-copied, so the pinned tlsCfg lands only on the clone.
+//
+// A base transport that carries its own TLS dial hooks keeps them (they are
+// part of the operator's configuration — corporate TLS inspection, mTLS), but
+// they are WRAPPED so the pin stays authoritative: see
+// enforcePinOnInheritedDialers. Simply cloning would leave net/http ignoring
+// tlsCfg (and therefore the pin) for every HTTPS request.
 func transportWithTLS(base http.RoundTripper, tlsCfg *tls.Config, logger *slog.Logger) *http.Transport {
 	if ht, ok := base.(*http.Transport); ok {
 		ht = ht.Clone()
 		ht.TLSClientConfig = tlsCfg
+		enforcePinOnInheritedDialers(ht, tlsCfg)
 		return ht
 	}
 	if base != nil && logger != nil {
@@ -193,10 +226,77 @@ func transportWithTLS(base http.RoundTripper, tlsCfg *tls.Config, logger *slog.L
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
 		ht := dt.Clone()
 		ht.TLSClientConfig = tlsCfg
+		enforcePinOnInheritedDialers(ht, tlsCfg)
 		return ht
 	}
 	// Unreachable with the stdlib default transport; kept fail-safe.
 	return &http.Transport{TLSClientConfig: tlsCfg}
+}
+
+// enforcePinOnInheritedDialers keeps the pin authoritative when ht carries its
+// own TLS dial hooks. net/http's contract is explicit: when
+// Transport.DialTLSContext (or the deprecated DialTLS) is set, it is used for
+// every HTTPS request and both TLSClientConfig — and therefore the pin's
+// VerifyPeerCertificate — and TLSHandshakeTimeout are ignored. A caller-owned
+// transport with a corporate-inspection or mTLS dialer would silently dial
+// WITHOUT the pin while this package still reports the client as pinned.
+//
+// The hooks are wrapped rather than rejected or dropped: the original dialer
+// still performs the connection (keeping the operator's inspection/mTLS
+// configuration), and the connection it returns is handshaken and checked
+// against the pin here. A hook that returns something other than a *tls.Conn
+// fails closed with ErrPinMismatch — the pin cannot be proven.
+func enforcePinOnInheritedDialers(ht *http.Transport, cfg *tls.Config) {
+	if cfg == nil {
+		return
+	}
+	if orig := ht.DialTLSContext; orig != nil {
+		ht.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := orig(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return verifyPinnedConn(ctx, conn, addr, cfg)
+		}
+	}
+	// Deprecated but still honored by net/http when DialTLSContext is unset;
+	// leaving it unwrapped would be the same pin bypass on that path.
+	if orig := ht.DialTLS; orig != nil { //nolint:staticcheck // see above
+		ht.DialTLS = func(network, addr string) (net.Conn, error) { //nolint:staticcheck // deprecated hook still honored when DialTLSContext is nil
+			conn, err := orig(network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return verifyPinnedConn(context.Background(), conn, addr, cfg)
+		}
+	}
+}
+
+// verifyPinnedConn handshakes an already-dialed connection and applies cfg's
+// certificate verifier to its peer certificates. The connection is closed on
+// any refusal, so a rejected dial never leaks a live TLS session.
+func verifyPinnedConn(ctx context.Context, conn net.Conn, addr string, cfg *tls.Config) (net.Conn, error) {
+	tlsConn, ok := conn.(*tls.Conn)
+	if !ok {
+		_ = conn.Close()
+		return nil, fmt.Errorf("%w: inherited TLS dialer for %s returned %T, not a *tls.Conn", ErrPinMismatch, addr, conn)
+	}
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	state := tlsConn.ConnectionState()
+	raw := make([][]byte, len(state.PeerCertificates))
+	for i, cert := range state.PeerCertificates {
+		raw[i] = cert.Raw
+	}
+	if verify := cfg.VerifyPeerCertificate; verify != nil {
+		if err := verify(raw, state.VerifiedChains); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
+	return tlsConn, nil
 }
 
 // pinVerifier returns a VerifyPeerCertificate callback that accepts the leaf
@@ -244,15 +344,18 @@ func normalizePin(pin string) string {
 func FetchFingerprint(ctx context.Context, rawURL string, logger *slog.Logger) (string, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return "", fmt.Errorf("parsing URL: %w", err)
+		// A *url.Error embeds the whole raw URL — userinfo and query
+		// included — so only the underlying reason escapes (same rule as
+		// proxy.parseProxyURL).
+		return "", fmt.Errorf("parsing URL: %w", urlErrorReason(err))
 	}
 	if parsed.Scheme != "https" {
-		return "", fmt.Errorf("URL %q is not https — only https endpoints present a certificate to pin", rawURL)
+		return "", fmt.Errorf("URL %q is not https — only https endpoints present a certificate to pin", redactedURLForDisplay(parsed))
 	}
 	host := parsed.Hostname()
 	port := parsed.Port()
 	if host == "" {
-		return "", fmt.Errorf("URL %q has no host", rawURL)
+		return "", fmt.Errorf("URL %q has no host", redactedURLForDisplay(parsed))
 	}
 	if port == "" {
 		port = "443"

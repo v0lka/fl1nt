@@ -43,10 +43,15 @@
 // with ErrLocked instead of interleaving frames — and this process reaches
 // the same error whenever a path alias normalizes differently and so misses
 // the sharing registry (see ErrLocked: it is not a cross-process-only
-// signal). A join matches by path string, not by file identity: close every
-// handle on a path before renaming or replacing the file under it, or the
-// next OpenAppend joins the renamed inode through the still-live stream
-// while the new file at the path stays empty. Nothing but Close releases
+// signal). A join matches by path key AND verifies file identity: the
+// requested path must still name the file the live descriptor was opened on
+// (os.SameFile against the open-time fstat), otherwise the join is refused
+// with an error matching ErrPathAlias (and ErrLocked) instead of appending
+// the second path's records into the first file — the case-sensitive Windows
+// directory alias included. The check is not atomic with the writes that
+// follow it, so close every handle on a path before renaming or replacing the
+// file under it: a path replaced after the verification still receives
+// records through the still-live stream. Nothing but Close releases
 // that stream, so a compressed handle dropped without Close keeps the
 // descriptor, the lock and its registry entry until process death —
 // in-process the next same-path open silently joins the leaked stream,

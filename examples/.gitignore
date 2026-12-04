@@ -1,2 +1,4 @@
-# `go build ./...` in an example emits a binary named after the module.
+# `go build ./...` in an example emits a binary named after the module
+# (`exampleNN`, plus `exampleNN.exe` when cross-building for Windows).
 */example[0-9][0-9]
+*/example[0-9][0-9].exe

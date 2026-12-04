@@ -3073,3 +3073,23 @@ func TestListDirectoryTool_NoMarkerBelowCaps(t *testing.T) {
 		t.Errorf("content = %q, want %q", result.Content, want)
 	}
 }
+
+// TestListDirectoryTool_RefusesNonDirectory pins the safeio.OpenDir contract at
+// the tool boundary: a regular file is refused up front instead of surfacing a
+// confusing ReadDir error, and the refusal is an error result (not a Go error).
+func TestListDirectoryTool_RefusesNonDirectory(t *testing.T) {
+	tool := NewListDirectoryTool()
+	tmpDir := t.TempDir()
+	file := filepath.Join(tmpDir, "plain.txt")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	input, _ := json.Marshal(map[string]string{"path": file})
+	result, err := tool.Execute(context.Background(), input)
+	if err != nil {
+		t.Fatalf("Execute returned a Go error: %v", err)
+	}
+	if !result.IsError {
+		t.Fatalf("list_directory on a regular file = %+v; want an error result", result)
+	}
+}

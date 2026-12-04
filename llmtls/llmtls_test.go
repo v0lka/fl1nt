@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -573,6 +574,95 @@ func TestNormalizePin(t *testing.T) {
 	for _, tc := range tests {
 		if got := normalizePin(tc.in); got != tc.want {
 			t.Errorf("normalizePin(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestClient_PinEnforcedOverInheritedDialTLSContext is the regression test for
+// the pin bypass: net/http ignores TLSClientConfig whenever the transport has
+// DialTLSContext set, so a caller-owned transport with its own TLS dialer used
+// to dial WITHOUT the pin while Client still reported the result as pinned.
+func TestClient_PinEnforcedOverInheritedDialTLSContext(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	base := &http.Transport{
+		DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			raw, err := d.DialContext(ctx, network, srv.Listener.Addr().String())
+			if err != nil {
+				return nil, err
+			}
+			return tls.Client(raw, &tls.Config{InsecureSkipVerify: true}), nil
+		},
+	}
+	// A syntactically valid but wrong pin.
+	client := Client(&http.Client{Transport: base}, testPin, nil)
+
+	req, rerr := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://unreachable.invalid/", http.NoBody)
+	if rerr != nil {
+		t.Fatalf("NewRequest: %v", rerr)
+	}
+	resp, err := client.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, ErrPinMismatch) {
+		t.Fatalf("Get error = %v; want ErrPinMismatch (the pin must survive an inherited DialTLSContext)", err)
+	}
+}
+
+// TestClient_PinPassesOverInheritedDialTLSContext proves the wrapper keeps the
+// operator's dialer usable: with the matching pin the request succeeds.
+func TestClient_PinPassesOverInheritedDialTLSContext(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	pin := SPKIFingerprint(srv.Certificate())
+	base := &http.Transport{
+		DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			raw, err := d.DialContext(ctx, network, srv.Listener.Addr().String())
+			if err != nil {
+				return nil, err
+			}
+			return tls.Client(raw, &tls.Config{InsecureSkipVerify: true}), nil
+		},
+	}
+	client := Client(&http.Client{Transport: base}, pin, nil)
+
+	req, rerr := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://unreachable.invalid/", http.NoBody)
+	if rerr != nil {
+		t.Fatalf("NewRequest: %v", rerr)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Get with matching pin: %v; want success through the inherited dialer", err)
+	}
+	_ = resp.Body.Close()
+}
+
+// TestFetchFingerprint_ErrorsDoNotEchoURLSecrets pins the redaction contract:
+// operator URLs may carry a key in the userinfo or the query, and FetchFingerprint
+// reports configuration errors, so neither may be echoed.
+func TestFetchFingerprint_ErrorsDoNotEchoURLSecrets(t *testing.T) {
+	const secret = "s3cret-juice"
+	cases := []string{
+		"http://alice:" + secret + "@proxy.lan:3128/?key=abc123",
+		"https://alice:" + secret + "@/%zz",
+		"://alice:" + secret + "@host/?key=abc123",
+	}
+	for _, raw := range cases {
+		_, err := FetchFingerprint(context.Background(), raw, nil)
+		if err == nil {
+			t.Fatalf("FetchFingerprint(%q) error = nil; want a configuration error", raw)
+		}
+		if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "abc123") {
+			t.Fatalf("FetchFingerprint(%q) error = %q; the URL secret leaked", raw, err)
 		}
 	}
 }

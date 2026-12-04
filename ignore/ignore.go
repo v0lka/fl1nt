@@ -56,6 +56,33 @@ var ignoreFileNames = map[string]bool{
 	aiIgnoreFile:  true,
 }
 
+// Ignore-file read limits. Ignore files are attacker-controlled content (a
+// planted .gitignore can be arbitrarily large) and the resolver reads every
+// such file beneath its root, so both per-file and whole-load totals are
+// bounded. Exceeding any limit fails the build instead of silently applying a
+// truncated, partial rule set: a partially loaded resolver could leak paths the
+// ignore files intended to exclude (fail-closed).
+const (
+	// maxIgnoreLineBytes bounds a single line (the bufio.Scanner buffer); a
+	// longer line fails the scan rather than allocating without bound.
+	maxIgnoreLineBytes = 1 << 20 // 1 MiB
+	// maxIgnoreFileBytes bounds the bytes scanned from one ignore file.
+	maxIgnoreFileBytes = 1 << 20 // 1 MiB
+	// maxIgnoreFileRules bounds the compiled rules one ignore file may add.
+	maxIgnoreFileRules = 10_000
+	// maxIgnoreTotalBytes bounds the bytes scanned across one load walk.
+	maxIgnoreTotalBytes = 8 << 20 // 8 MiB
+	// maxIgnoreTotalRules bounds the compiled rules across one load walk.
+	maxIgnoreTotalRules = 100_000
+)
+
+// ignoreLoadBudget tracks the aggregate bytes and rules consumed by one
+// Resolver.load walk so the whole-load limits can be enforced across files.
+type ignoreLoadBudget struct {
+	bytes int
+	rules int
+}
+
 // pattern is a single compiled ignore rule. glob is a doublestar-compatible
 // pattern expressed relative to the resolver root. dirOnly marks rules that
 // originated from a trailing-slash form and therefore match directories only.
@@ -173,14 +200,24 @@ func NewResolverWithOptionsContext(ctx context.Context, root string, opts Option
 	if err != nil {
 		return nil, fmt.Errorf("ignore: resolve root %q: %w", root, err)
 	}
-	// Canonicalize via symlink resolution of the longest existing prefix.
-	// This makes the stored root match the form IsWithinPath and the tools
-	// produce (the tools' resolvePath runs ResolveExistingPrefix whenever a
-	// workspace is in context, yielding e.g. /private/tmp on macOS rather
-	// than the raw /tmp). Without this, a raw root (/tmp) queried with a
-	// resolved path (/private/tmp/...) would yield a Rel of "../../private/..."
-	// and every ignored file would leak as "not ignored".
-	absRoot = pathutil.ResolveExistingPrefix(absRoot)
+	// Canonicalize via STRICT symlink resolution of the longest existing
+	// prefix. This makes the stored root match the form IsWithinPath and the
+	// tools produce (the tools' resolvePath runs symlink resolution whenever a
+	// workspace is in context, yielding e.g. /private/tmp on macOS rather than
+	// the raw /tmp). Without this, a raw root (/tmp) queried with a resolved
+	// path (/private/tmp/...) would yield a Rel of "../../private/..." and
+	// every ignored file would leak as "not ignored".
+	//
+	// The strict variant is required for the same reason Ignored uses it: the
+	// best-effort form silently returns the caller's spelling when the root (or
+	// the longest prefix of it that exists) cannot be inspected, which would
+	// pin the resolver to an unresolved root while queries resolve — the very
+	// mismatch above, arriving by the back door. A root that cannot be resolved
+	// is a construction failure, not a resolver that quietly ignores nothing.
+	absRoot, err = pathutil.ResolveExistingPrefixStrict(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("ignore: resolve root %q: %w", root, err)
+	}
 	r := &Resolver{
 		root:            absRoot,
 		caseInsensitive: pathutil.DetectCaseInsensitive(absRoot),
@@ -262,15 +299,41 @@ func (r *Resolver) match(relPath string, isDir bool, origin string) bool {
 }
 
 // Ignored reports whether absPath (an absolute path) is ignored. absPath is
-// canonicalized via longest-existing-prefix symlink resolution and then
+// canonicalized via STRICT longest-existing-prefix symlink resolution and then
 // converted to a root-relative path; this makes the resolver robust to either
 // path form callers supply (raw /tmp/... or resolved /private/tmp/...), which
 // matters because the tools emit different forms depending on whether a
-// workspace is in context. Paths that cannot be made relative to this
-// resolver's root are not ignored.
+// workspace is in context.
+//
+// Three outcomes are distinguished. A path that resolves but lies outside the
+// root (an escaping spelling) is not ignored. A RELATIVE spelling names no
+// location and is a decided "outside" too, so it is not ignored. A path whose
+// existing prefix cannot be inspected (permission denied, I/O error, symlink
+// loop) is reported as IGNORED — fail closed, since it may sit inside an
+// ignored subtree and "not ignored" would silently disable every rule for it.
 func (r *Resolver) Ignored(absPath string, isDir bool) bool {
-	rel, err := filepath.Rel(r.root, pathutil.ResolveExistingPrefix(absPath))
+	if !filepath.IsAbs(absPath) {
+		// A relative spelling is not a LOCATION: it cannot be inside this
+		// (absolute) root, and there is nothing to resolve or inspect. It is a
+		// decided "outside", not an undecidable one — the fail-closed rule
+		// below is for paths whose existing prefix exists but cannot be
+		// looked at, and answering "ignored" for a spelling that names no
+		// location would hide every relative query (a silent listing outage,
+		// which is the pre-existing behaviour this preserves).
+		return false
+	}
+	resolved, err := pathutil.ResolveExistingPrefixStrict(absPath)
 	if err != nil {
+		// Fail closed: the real location of the path cannot be proven, so it
+		// may sit inside an ignored subtree. Hiding it is the safe answer —
+		// the alternative (reporting "not ignored") would silently disable
+		// every rule for a path that could not be inspected.
+		return true
+	}
+	rel, err := filepath.Rel(r.root, resolved)
+	if err != nil {
+		// Outside this root (different volume or an escaping spelling): not
+		// this resolver's business, and never ignored by its rules.
 		return false
 	}
 	return r.Match(rel, isDir)
@@ -291,10 +354,23 @@ func (r *Resolver) Ignored(absPath string, isDir bool) bool {
 // that is safe for the OR-merge consumer: such paths are already covered by
 // git's own ignored verdict and never reach the .aiignore query.
 //
-// Like Ignored, absPath is canonicalized via longest-existing-prefix symlink
-// resolution, and ancestor directories are considered with directory semantics.
+// Like Ignored, absPath is canonicalized via strict longest-existing-prefix
+// symlink resolution, ancestor directories are considered with directory
+// semantics, and a path whose real location cannot be proven is reported as
+// ignored (fail closed).
 func (r *Resolver) IgnoredByAIIgnore(absPath string, isDir bool) bool {
-	rel, err := filepath.Rel(r.root, pathutil.ResolveExistingPrefix(absPath))
+	if !filepath.IsAbs(absPath) {
+		// A relative spelling names no location — decided "outside", exactly as
+		// in Ignored.
+		return false
+	}
+	resolved, err := pathutil.ResolveExistingPrefixStrict(absPath)
+	if err != nil {
+		// Fail closed, for the same reason as Ignored: an unresolvable path
+		// may be beneath a .aiignore-ignored directory.
+		return true
+	}
+	rel, err := filepath.Rel(r.root, resolved)
 	if err != nil {
 		return false
 	}
@@ -339,6 +415,7 @@ func (r *Resolver) matchOne(path string, isDir bool, origin string) bool {
 // The check happens on every entry, which is negligible next to the
 // readdir/stat work each entry already costs.
 func (r *Resolver) load(ctx context.Context) error {
+	budget := &ignoreLoadBudget{}
 	return filepath.WalkDir(r.root, func(path string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return fmt.Errorf("ignore: walk of %q cancelled: %w", r.root, cerr)
@@ -370,7 +447,7 @@ func (r *Resolver) load(ctx context.Context) error {
 			if relDir == "." {
 				relDir = ""
 			}
-			pats, err := readIgnoreFile(path, relDir, d.Name())
+			pats, err := readIgnoreFile(ctx, path, relDir, d.Name(), budget)
 			if err != nil {
 				// A non-regular target swapped in after the os.Stat guard
 				// (the Stat→Open race) is skipped by safeio's fstat instead
@@ -409,7 +486,18 @@ func (r *Resolver) load(ctx context.Context) error {
 // (the slash-relative directory containing the file, "" for the root). source
 // is the ignore file's base name (".gitignore" or ".aiignore"); it is stamped
 // onto each compiled pattern so callers can later query patterns by origin.
-func readIgnoreFile(absPath, relDir, source string) ([]pattern, error) {
+//
+// Lines are compiled as they are scanned (never accumulated in memory), and ctx
+// is checked between lines so a large file is cancellable. The per-file and
+// whole-load byte and rule limits (the maxIgnore* constants) are enforced here;
+// exceeding any of them returns an error that fails the build rather than
+// silently returning a partial rule set. budget is the aggregate counter shared
+// across the files of one load walk.
+func readIgnoreFile(ctx context.Context, absPath, relDir, source string, budget *ignoreLoadBudget) ([]pattern, error) {
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, fmt.Errorf("ignore: read %q cancelled: %w", absPath, cerr)
+	}
+
 	// safeio.Open is O_NONBLOCK and fstat-checks the already-open descriptor,
 	// so a FIFO/socket/device at absPath is refused without blocking. Because
 	// the open itself is guarded, a FIFO swapped in after the walk's os.Stat
@@ -421,44 +509,82 @@ func readIgnoreFile(absPath, relDir, source string) ([]pattern, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	var lines []string
+	var pats []pattern
+	var fileBytes int
 	sc := bufio.NewScanner(f)
 	// Allow generously long lines (gitignore patterns can be wide globs).
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+	sc.Buffer(make([]byte, 64*1024), maxIgnoreLineBytes)
 	for sc.Scan() {
-		lines = append(lines, sc.Text())
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("ignore: read %q cancelled: %w", absPath, cerr)
+		}
+		line := sc.Text()
+		// Count the line plus its newline so a file without a trailing newline
+		// is still bounded by its actual contents.
+		fileBytes += len(line) + 1
+		budget.bytes += len(line) + 1
+		if fileBytes > maxIgnoreFileBytes {
+			return nil, fmt.Errorf("ignore: file %q exceeds the %d-byte limit", absPath, maxIgnoreFileBytes)
+		}
+		if budget.bytes > maxIgnoreTotalBytes {
+			return nil, fmt.Errorf("ignore: total ignore-file input exceeds the %d-byte limit (at %q)", maxIgnoreTotalBytes, absPath)
+		}
+		p, ok := parsePatternLine(line, relDir, source)
+		if !ok {
+			continue
+		}
+		pats = append(pats, p)
+		if len(pats) > maxIgnoreFileRules {
+			return nil, fmt.Errorf("ignore: file %q exceeds the %d-rule limit", absPath, maxIgnoreFileRules)
+		}
+		budget.rules++
+		if budget.rules > maxIgnoreTotalRules {
+			return nil, fmt.Errorf("ignore: total ignore-file rules exceed the %d-rule limit (at %q)", maxIgnoreTotalRules, absPath)
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	return parsePatternLines(lines, relDir, source), nil
+	return pats, nil
+}
+
+// parsePatternLine normalizes one gitignore-style line and compiles it into a
+// pattern scoped to relDir with the given origin. ok is false when the line is
+// blank, a comment, a negation (unsupported and silently skipped), or compiles
+// to no glob.
+func parsePatternLine(raw, relDir, origin string) (pattern, bool) {
+	line := strings.TrimSpace(raw)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return pattern{}, false
+	}
+	// Negation patterns are unsupported and silently skipped.
+	if strings.HasPrefix(line, "!") {
+		return pattern{}, false
+	}
+	// Strip unescaped trailing spaces (a simplification: escaped literal
+	// trailing spaces are not honoured, matching prior behaviour).
+	line = strings.TrimRight(line, " ")
+	if line == "" {
+		return pattern{}, false
+	}
+	p := compile(relDir, line)
+	if p.glob == "" {
+		return pattern{}, false
+	}
+	p.origin = origin
+	return p, true
 }
 
 // parsePatternLines normalizes gitignore-style lines and compiles the
 // non-empty, non-comment, non-negation ones into patterns scoped to relDir
-// with the given origin. readIgnoreFile feeds it ignore-file contents;
-// NewResolverWithOptionsContext feeds it Options.ExtraPatterns with relDir ""
-// (root scoping) and origin "config".
+// with the given origin. NewResolverWithOptionsContext feeds it
+// Options.ExtraPatterns with relDir "" (root scoping) and origin "config";
+// readIgnoreFile compiles ignore-file lines one at a time via parsePatternLine
+// as it scans, so a file is never accumulated in memory.
 func parsePatternLines(lines []string, relDir, origin string) []pattern {
 	var pats []pattern
 	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		// Negation patterns are unsupported and silently skipped.
-		if strings.HasPrefix(line, "!") {
-			continue
-		}
-		// Strip unescaped trailing spaces (a simplification: escaped literal
-		// trailing spaces are not honoured, matching prior behaviour).
-		line = strings.TrimRight(line, " ")
-		if line == "" {
-			continue
-		}
-		p := compile(relDir, line)
-		if p.glob != "" {
-			p.origin = origin
+		if p, ok := parsePatternLine(raw, relDir, origin); ok {
 			pats = append(pats, p)
 		}
 	}
@@ -576,48 +702,88 @@ func (m *Multi) Resolvers() []*Resolver {
 // [pathutil.IsWithinPathFold], case-sensitive roots (Linux ext4) use
 // [pathutil.IsWithinPath].
 func (m *Multi) RootFor(absPath string) *Resolver {
-	for _, r := range m.resolvers {
+	r, _ := m.rootFor(absPath)
+	return r
+}
+
+// decidedOutside reports whether a containment-check error DECIDES the
+// question — the two paths cannot nest, so the answer is "outside" — rather
+// than leaving it open. Only a different-volume verdict qualifies
+// (pathutil.ErrDifferentVolume); every other failure (an uninspectable
+// component, a relative spelling that slipped through) means the real location
+// could not be proven and the caller must fail closed.
+func decidedOutside(err error) bool { return errors.Is(err, pathutil.ErrDifferentVolume) }
+
+// rootFor is RootFor plus the information the ignore queries need to fail
+// closed: undecidable reports that at least one containment check errored
+// (the path's real location could not be proven), as opposed to the path
+// simply lying outside every root.
+func (m *Multi) rootFor(absPath string) (r *Resolver, undecidable bool) {
+	if !filepath.IsAbs(absPath) {
+		// A relative spelling names no location and cannot be inside any
+		// (absolute) root: decided "outside", not undecidable — see
+		// Resolver.Ignored.
+		return nil, false
+	}
+	for _, cand := range m.resolvers {
 		var ok bool
 		var err error
-		if r.caseInsensitive {
-			ok, err = pathutil.IsWithinPathFold(r.root, absPath)
+		if cand.caseInsensitive {
+			ok, err = pathutil.IsWithinPathFold(cand.root, absPath)
 		} else {
-			ok, err = pathutil.IsWithinPath(r.root, absPath)
+			ok, err = pathutil.IsWithinPath(cand.root, absPath)
 		}
 		if err != nil {
+			// A volume mismatch is a DECIDED "outside": the two paths cannot
+			// nest (different Windows drives), so this root simply does not
+			// contain the path and the verdict is still decidable. Counting it
+			// as undecidable would report every path on another drive as
+			// IGNORED (fail-closed on a failure that decided the question the
+			// other way) — a silent empty listing for e.g. a glob over D:.
+			// Everything else (an uninspectable component) stays undecidable
+			// and is answered fail-closed by the caller.
+			if !decidedOutside(err) {
+				undecidable = true
+			}
 			if m.logger != nil {
 				m.logger.Debug("ignore: RootFor containment check failed, skipping resolver",
-					"root", r.root, "path", absPath, "error", err)
+					"root", cand.root, "path", absPath, "error", err)
 			}
 			continue
 		}
 		if ok {
-			return r
+			return cand, false
 		}
 	}
-	return nil
+	return nil, undecidable
 }
 
 // Ignored reports whether absPath is ignored by the root that contains it.
-// Returns false when no known root contains the path, mirroring the
-// IgnoreChecker contract that paths outside all roots are never ignored.
+// A path outside every root is not ignored, mirroring the IgnoreChecker
+// contract; the exception is an UNDECIDABLE containment check (a path whose
+// real location could not be resolved), which returns true — fail closed,
+// exactly as Resolver.Ignored does for a single root.
 func (m *Multi) Ignored(absPath string, isDir bool) bool {
-	r := m.RootFor(absPath)
+	r, undecidable := m.rootFor(absPath)
 	if r == nil {
-		return false
+		// No root contains the path. When the verdict is merely "outside every
+		// root" the path is not ignored; when containment could not be decided
+		// (resolution failed), hide it — fail closed, as Resolver.Ignored does.
+		return undecidable
 	}
 	return r.Ignored(absPath, isDir)
 }
 
 // IgnoredByAIIgnore reports whether absPath is ignored by .aiignore rules of
-// the root that contains it, mirroring Resolver.IgnoredByAIIgnore. Returns
-// false when no known root contains the path. Use this for the multi-root
-// case where a single IgnoreChecker-like query over .aiignore-only verdicts is
-// needed; the per-root resolver is available via RootFor for finer control.
+// the root that contains it, mirroring Resolver.IgnoredByAIIgnore: a path
+// outside every root is not ignored, while an undecidable containment check
+// returns true (fail closed). Use this for the multi-root case where a single
+// IgnoreChecker-like query over .aiignore-only verdicts is needed; the per-root
+// resolver is available via RootFor for finer control.
 func (m *Multi) IgnoredByAIIgnore(absPath string, isDir bool) bool {
-	r := m.RootFor(absPath)
+	r, undecidable := m.rootFor(absPath)
 	if r == nil {
-		return false
+		return undecidable
 	}
 	return r.IgnoredByAIIgnore(absPath, isDir)
 }

@@ -39,11 +39,17 @@ func originPinnedClient(client *http.Client, initialURL string) *http.Client {
 //
 // The policy follows a redirect only when it stays on the endpoint's origin —
 // same scheme, same host (case-insensitive), same effective port — with a
-// single exception: an insecure→secure upgrade (http→https) on the same host,
-// which mirrors the reference MCP SDK's post-CVE fix. Cross-host redirects,
-// subdomains, port changes, https→http downgrades and non-HTTP schemes are
-// refused; the refusal surfaces as a connection error for the server entry,
-// never as a followed request.
+// single exception: an insecure→secure upgrade (http→https) on the same host
+// AND to the default https port (443), which mirrors the reference MCP SDK's
+// post-CVE fix. The upgrade is deliberately narrowed to 443: net/http copies
+// custom headers on a redirect to the same HOSTNAME regardless of port
+// (shouldCopyHeaderOnRedirect), so an upgrade to https://host:8443 would hand
+// X-API-Key / Mcp-Session-Id — and, on 307/308, the JSON-RPC body — to
+// whatever unrelated service listens on that port. Cross-host redirects,
+// subdomains, every other port change (same-scheme or on upgrade),
+// https→http downgrades and non-HTTP schemes are refused; the refusal
+// surfaces as a connection error for the server entry, never as a followed
+// request.
 func originPinnedRedirects(initialURL string) func(*http.Request, []*http.Request) error {
 	origin, parseErr := url.Parse(initialURL)
 	var originScheme, originHost, originPort string
@@ -75,8 +81,15 @@ func originPinnedRedirects(initialURL string) func(*http.Request, []*http.Reques
 					target.Redacted(), effectivePort(target), origin.Redacted())
 			}
 		case originScheme == "http" && target.Scheme == "https":
-			// Insecure→secure upgrade on the same host: allowed regardless of
-			// the effective port, which necessarily changes (80 → 443).
+			// Insecure→secure upgrade on the same host is allowed only to the
+			// default https port. net/http replays custom headers (and a
+			// 307/308 body) on a same-hostname hop regardless of port, so an
+			// upgrade to any other port would carry the operator's credentials
+			// to an unrelated service on the same host.
+			if port := effectivePort(target); port != "443" {
+				return fmt.Errorf("mcp http transport: redirect to %q refused: http→https upgrade may target only the default https port (443), not %q",
+					target.Redacted(), port)
+			}
 		default:
 			return fmt.Errorf("mcp http transport: redirect to %q refused: %s→%s downgrade",
 				target.Redacted(), originScheme, target.Scheme)

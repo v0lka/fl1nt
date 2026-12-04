@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -807,5 +808,54 @@ func TestWebFetchTool_DialTimeSSRFRefused(t *testing.T) {
 	}
 	if !strings.Contains(result.Content, "private/reserved address refused") {
 		t.Errorf("expected error to mention 'private/reserved address refused', got: %s", result.Content)
+	}
+}
+
+// TestNewSSRFSafeTransport_GuardsInheritedDialTLS is the regression test for
+// the SSRF bypass: net/http ignores DialContext (and therefore ssrfSafeControl)
+// for HTTPS when the transport carries DialTLSContext, so a caller-supplied
+// TLS dialer used to reach a private address while the client was documented
+// as SSRF-safe.
+func TestNewSSRFSafeTransport_GuardsInheritedDialTLS(t *testing.T) {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	base := &http.Transport{
+		DialTLSContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			// Ignore the requested address and dial the loopback listener, the
+			// way a corporate inspection dialer would dial its own target.
+			return d.DialContext(ctx, network, ln.Addr().String())
+		},
+	}
+	tr := newSSRFSafeTransport(base)
+	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+
+	req, rerr := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.invalid/", http.NoBody)
+	if rerr != nil {
+		t.Fatalf("NewRequest: %v", rerr)
+	}
+	resp, err := client.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if err == nil {
+		t.Fatal("request through an inherited DialTLSContext reached a loopback address; want an SSRF refusal")
+	}
+	if !strings.Contains(err.Error(), "private/reserved") {
+		t.Fatalf("error = %v; want a private/reserved refusal", err)
 	}
 }

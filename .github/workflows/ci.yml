@@ -10,7 +10,11 @@ on:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # 25 rather than 15: besides the root module, this job builds AND tests
+    # the 17 example modules under examples/*/ (each its own module), which
+    # is a fresh module graph per module on a cold GOMODCACHE and would eat
+    # the old headroom on a slow runner.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -30,12 +34,45 @@ jobs:
       - name: Test (Go)
         run: go test ./...
 
+      - name: Test (Go, race detector)
+        # The primitives that act on a handle another goroutine is concurrently
+        # reaping or joining (sysproc's ownership probe vs. exec.Cmd.Wait,
+        # appendcodec's writer registry, llmbudget's budget state) are only
+        # checked for synchronization under -race: a benign-looking
+        # unsynchronised read passes a plain `go test`. Targeted packages keep
+        # the step cheap; the root Test (Go) step still covers everything.
+        run: go test -race ./sysproc/ ./appendcodec/ ./llmbudget/ ./ignore/ ./pathutil/ ./tools/mcp/
+
       - name: Build
         run: make build
 
+      - name: Build & test example modules
+        shell: bash
+        # `./...` never crosses a module boundary, so the example modules
+        # under examples/*/ (each has its own go.mod) are invisible to the root
+        # `go test ./...` / `go build ./...` above. Enumerate them
+        # from git — the committed module list, not whatever a glob happens to
+        # match — and build + test each module from its own directory.
+        run: |
+          set -euo pipefail
+          mods=$(git ls-files 'examples/*/go.mod')
+          if [ -z "$mods" ]; then
+            echo "no example modules found; check the git ls-files pattern" >&2
+            exit 1
+          fi
+          for mod in $mods; do
+            dir="${mod%/go.mod}"
+            echo ">>> $dir"
+            (cd "$dir" && GOWORK=off go build ./... && GOWORK=off go test ./...)
+          done
+
   macos:
     runs-on: macos-15
-    timeout-minutes: 15
+    # 25 rather than 15: besides the root module, this job builds AND tests
+    # the 17 example modules under examples/*/ (each its own module), which
+    # is a fresh module graph per module on a cold GOMODCACHE and would eat
+    # the old headroom on a slow runner.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -55,9 +92,33 @@ jobs:
       - name: Build
         run: make build
 
+      - name: Build & test example modules
+        shell: bash
+        # `./...` never crosses a module boundary, so the example modules
+        # under examples/*/ (each has its own go.mod) are invisible to the root
+        # `go test ./...` / `go build ./...` above. Enumerate them
+        # from git — the committed module list, not whatever a glob happens to
+        # match — and build + test each module from its own directory.
+        run: |
+          set -euo pipefail
+          mods=$(git ls-files 'examples/*/go.mod')
+          if [ -z "$mods" ]; then
+            echo "no example modules found; check the git ls-files pattern" >&2
+            exit 1
+          fi
+          for mod in $mods; do
+            dir="${mod%/go.mod}"
+            echo ">>> $dir"
+            (cd "$dir" && GOWORK=off go build ./... && GOWORK=off go test ./...)
+          done
+
   windows:
     runs-on: windows-2022
-    timeout-minutes: 15
+    # 25 rather than 15: besides the root module, this job builds AND tests
+    # the 17 example modules under examples/*/ (each its own module), which
+    # is a fresh module graph per module on a cold GOMODCACHE and would eat
+    # the old headroom on a slow runner.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -75,15 +136,47 @@ jobs:
         # The llm package is this leg's recurring failure point, and a wedged
         # runtime crash leaves NO test output at all (no timeout panic, no
         # goroutine dump — the log shows only fatal runtime errors). Running
-        # llm first with -v guarantees the last "=== RUN TestX" line names
-        # the test in charge when the binary dies; the 8m package timeout
-        # fires before the harness kill so its dump is captured too.
+        # llm first with -v guarantees a "=== RUN" line is on the wire for the
+        # test that most recently started; with parallel tests and t.Parallel
+        # subtests the lines interleave, so the last one names the most
+        # recently started test, not necessarily the one that wedged. The 8m
+        # package timeout fires before the harness kill so its dump is
+        # captured too.
         run: go test -v -timeout 8m ./llm/...
 
       - name: Test (Go)
-        run: go test ./...
+        shell: bash
+        # llm and its subpackages already ran above with -v and an explicit 8m
+        # package timeout. Re-running them here would execute them a second
+        # time (the flag set is part of the test cache key) without -v and with
+        # the default per-package timeout — losing exactly the diagnostics the
+        # verbose pass exists for — so filter them out of this run.
+        run: |
+          set -euo pipefail
+          pkgs=$(go list ./... | grep -v '/llm$' | grep -v '/llm/')
+          go test $pkgs
 
       - name: Build
         # `make` is not guaranteed on Windows runners; invoke `go build`
         # directly, which is exactly what the Makefile `build` target does.
         run: go build ./...
+
+      - name: Build & test example modules
+        shell: bash
+        # `./...` never crosses a module boundary, so the example modules
+        # under examples/*/ (each has its own go.mod) are invisible to the root
+        # `go test ./...` / `go build ./...` above. Enumerate them
+        # from git — the committed module list, not whatever a glob happens to
+        # match — and build + test each module from its own directory.
+        run: |
+          set -euo pipefail
+          mods=$(git ls-files 'examples/*/go.mod')
+          if [ -z "$mods" ]; then
+            echo "no example modules found; check the git ls-files pattern" >&2
+            exit 1
+          fi
+          for mod in $mods; do
+            dir="${mod%/go.mod}"
+            echo ">>> $dir"
+            (cd "$dir" && GOWORK=off go build ./... && GOWORK=off go test ./...)
+          done

@@ -3,6 +3,7 @@ package skills
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -827,5 +828,40 @@ func TestReadSkillResourceToolPolicyAlwaysAllow(t *testing.T) {
 	tool := NewReadSkillResourceTool(nil)
 	if tool.Policy != tools.PolicyAlwaysAllow {
 		t.Errorf("Policy = %v, want PolicyAlwaysAllow", tool.Policy)
+	}
+}
+
+// TestSafeResolvePath_FailsClosedOnUnresolvablePrefix pins the strict
+// resolution contract: a resource path whose existing prefix cannot be
+// inspected is refused with an error instead of being containment-checked in
+// its unverified spelling.
+func TestSafeResolvePath_FailsClosedOnUnresolvablePrefix(t *testing.T) {
+	base := t.TempDir()
+	locked := filepath.Join(base, "locked")
+	if err := os.Mkdir(locked, 0o755); err != nil {
+		t.Fatalf("Mkdir(%q): %v", locked, err)
+	}
+	lockPermissionDir(t, locked)
+
+	if _, err := SafeResolvePath(context.Background(), base, filepath.Join("locked", "resource.md")); err == nil {
+		t.Fatal("SafeResolvePath error = nil; want a resolution error (fail closed)")
+	}
+}
+
+// lockPermissionDir removes every permission bit from dir and skips the test
+// when the platform does not let mode bits deny access. Windows maps them onto
+// the read-only file attribute, which neither stops a directory being read nor
+// its children being looked up, and a privileged user bypasses them everywhere.
+// The probe asks for a permission error on a child of dir, so a test that
+// asserts a resolution failure is skipped instead of failing on a platform that
+// cannot produce one.
+func lockPermissionDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Chmod(dir, 0o000); err != nil {
+		t.Skipf("cannot deny access by mode on this platform: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if _, err := os.Lstat(filepath.Join(dir, "probe")); !errors.Is(err, os.ErrPermission) {
+		t.Skip("mode bits do not deny directory access on this platform")
 	}
 }

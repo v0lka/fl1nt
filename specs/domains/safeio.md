@@ -8,8 +8,8 @@ Hardened, non-blocking filesystem I/O primitives: every open of a fixed, user- o
 
 - `safeio/safeio.go` - package contract, the refusal error taxonomy, and capped reads (`ReadFile`, `ReadFileLimited`, `ReadFileNoFollow`, `ReadFileNoFollowLimited`, `IsRegular`)
 - `safeio/write.go` - hardened and atomic writes (`WriteFile`, `WriteFileAtomic`) plus real-directory creation (`MkdirAllReal`, `CheckRealDirsBelow`, `MkdirAllRealWithin`)
-- `safeio/open_unix.go` - unix safe-open (`//go:build unix`): `syscall.Open` with `O_NONBLOCK|O_CLOEXEC`, regularity by fstat on the open descriptor, `O_NOFOLLOW` in `OpenFileNoFollow`
-- `safeio/open_windows.go` - Windows safe-open (`//go:build windows`): `os.Open`/`os.OpenFile` with a handle-based regularity check; `OpenFileNoFollow` carries `FILE_FLAG_OPEN_REPARSE_POINT` and refuses a final reparse point with `syscall.ELOOP`
+- `safeio/open_unix.go` - unix safe-open (`//go:build unix`): `syscall.Open` with `O_NONBLOCK|O_CLOEXEC`, regularity (or, for `OpenDir`, directory-ness) by fstat on the open descriptor, `O_NOFOLLOW` in `OpenFileNoFollow`
+- `safeio/open_windows.go` - Windows safe-open (`//go:build windows`): `os.Open`/`os.OpenFile` with a handle-based regularity check; `OpenDir` stat-checks that the handle is a directory; `OpenFileNoFollow` carries `FILE_FLAG_OPEN_REPARSE_POINT` and refuses a final reparse point with `syscall.ELOOP`
 
 ## Core Types
 
@@ -47,6 +47,7 @@ func MkdirAllRealWithin(root, dir string, perm fs.FileMode) error
 ```go
 // open_unix.go / open_windows.go — identical exported signatures on both platforms
 func Open(path string) (*os.File, error)
+func OpenDir(path string) (*os.File, error)
 func OpenFile(path string, flag int, perm fs.FileMode) (*os.File, error)
 func OpenFileNoFollow(path string, flag int, perm fs.FileMode) (*os.File, error)
 ```
@@ -56,9 +57,15 @@ func OpenFileNoFollow(path string, flag int, perm fs.FileMode) (*os.File, error)
 Every open funnels through the shared guard; writes and directory creation build on it:
 
 ```
-        Open / OpenFile / OpenFileNoFollow
+        Open / OpenDir / OpenFile / OpenFileNoFollow
         unix: syscall.Open(flags | O_NONBLOCK | O_CLOEXEC)   (never blocks in open(2))
         windows: os.Open / os.OpenFile   (named pipes cannot sit at a filesystem path)
+
+        Open      → fstat must report a regular file   (*NotRegularError otherwise)
+        OpenDir   → fstat must report a directory      (*fs.PathError wrapping
+                                                       ErrNotDirectory otherwise;
+                                                       a FIFO returns immediately
+                                                       because the open is O_NONBLOCK)
                         │
                         ▼
         regularity check on the ALREADY-OPEN descriptor (fstat / handle Stat)
@@ -88,7 +95,7 @@ Directory creation (`MkdirAllReal`, extended by `MkdirAllRealWithin`):
 1. Resolve each pre-existing symlink component once to its real target (operator intent: macOS `/var`, a symlinked agent directory); each resolved target must be a real directory.
 2. A dangling or looping link returns `*SymlinkError`; any other pre-existing non-directory component returns an `ErrNotDirectory`-wrapped `*fs.PathError`.
 3. Create the missing tail component by component; an `EEXIST` from a swap-in (including a symlink) triggers a re-check that refuses whatever appeared.
-4. `MkdirAllRealWithin` additionally verifies — before creating anything and again after — that the fully resolved tree lands inside the resolved `root` boundary, failing with `*SymlinkError`. The pre-check (on `ResolveExistingPrefix(dir)`) runs before any `Mkdir`, so a boundary violation it sees is refused with nothing created. The post-check (`filepath.EvalSymlinks(dir)` after `MkdirAllReal`) catches a link swapped into the tree during creation; by then the tail has already been created (and the swap may have redirected part of it), so the post-check guarantees that no out-of-boundary tree is *accepted*, not that a failed call leaves the filesystem untouched. Path-based APIs cannot pin intermediate directories without `openat`; `MkdirAllReal`'s per-component `EEXIST` re-check narrows the same window (see `safeio/write.go` `MkdirAllReal`'s doc comment).
+4. `MkdirAllRealWithin` resolves the request STRICTLY (`pathutil.ResolveExistingPrefixStrict`) and refuses a target outside the resolved `root` boundary with `*SymlinkError` before creating anything. Because that resolution runs before any mkdir, its failure is classified into the same taxonomy the mkdir path produces: a pre-existing non-directory component (a plain file, or a link to one) becomes an `ErrNotDirectory`-wrapped `*fs.PathError`, an unresolvable link inside the boundary a `*SymlinkError`, and any other resolution failure (permission denied, I/O error) is reported as-is. It then creates the missing tail through an `os.Root` opened on the boundary: every mkdir is performed relative to the boundary's directory handle (on unix `mkdirat`/`openat`, mirrored by the platform implementation of `os.Root`), so the kernel resolves each component and refuses a link that escapes the boundary. Containment is therefore enforced BY the creating operation, not by a check that precedes it — a link swapped in after the resolution cannot coax a single mkdir out of the boundary. A final `filepath.EvalSymlinks` + containment check after creation remains as defense in depth. Because the namespace is entered through the boundary handle, this closes the check-then-create TOCTOU window that a path-based pre-check/post-check pair leaves open; `MkdirAllReal` (no boundary) keeps its per-component `EEXIST` re-check and its documented, narrower window.
 
 ## Invariants
 
@@ -101,7 +108,7 @@ Directory creation (`MkdirAllReal`, extended by `MkdirAllRealWithin`):
 - `WriteFileAtomic` always publishes by rename: a reader of the target sees either the complete old or the complete new contents, and on any failure the target keeps its old contents and the temporary file is removed.
 - `WriteFileAtomic` applies `perm` exactly via fchmod, independent of the process umask; `WriteFile` and `MkdirAllReal` pass `perm` through `open(2)`/`mkdir(2)`, which apply the umask.
 - `MkdirAllReal` always resolves pre-existing symlinks before creating anything and always re-checks a component whose `Mkdir` failed with `EEXIST`.
-- `MkdirAllRealWithin` always checks containment against the fully resolved root both before and after creation; a violation the pre-check catches fails with nothing created, and a swap only the post-check catches fails with `*SymlinkError` after the in-boundary (possibly redirected) tail was created — no out-of-boundary tree is ever accepted, but a failed post-check is not an "empty filesystem" guarantee.
+- `MkdirAllRealWithin` resolves strictly, refuses an out-of-boundary target before creating anything, and creates the tail through an `os.Root` on the boundary so a link that appears after the resolution is refused by the kernel at mkdir time — no mkdir can ever be redirected outside the boundary. The post-creation check is defense in depth.
 - On Windows, `checkRealDirInfo` refuses a directory junction exactly like a symlink (`os.Lstat` reports it `ModeIrregular` there).
 - The package imports only the standard library and `pathutil`; it never imports a higher-level package from this module.
 
@@ -116,7 +123,7 @@ Directory creation (`MkdirAllReal`, extended by `MkdirAllRealWithin`):
 
 ## Extension Points
 
-- New hardened read or write operations route through `Open`, `OpenFile`, or `OpenFileNoFollow` so the regularity guard and refusal taxonomy apply uniformly; direct use of `os.Open`/`os.ReadFile`/`os.WriteFile` on fixed or workspace-controlled paths is the anti-pattern this package exists to replace.
+- New hardened read or write operations route through `Open`, `OpenFile`, or `OpenFileNoFollow` so the regularity guard and refusal taxonomy apply uniformly; direct use of `os.Open`/`os.ReadFile`/`os.WriteFile` on fixed or workspace-controlled paths is the anti-pattern this package exists to replace. A directory listing that will call `ReadDir` uses `OpenDir`, never `os.Open`: `os.Open` blocks on a FIFO and only reports a non-directory target on the first `ReadDir`.
 - New directory-tree operations build on `MkdirAllReal`, pairing it with `CheckRealDirsBelow` (content-controlled subtrees) or `MkdirAllRealWithin` (containment boundaries).
 - Platform divergence in the open path stays confined to `open_unix.go` and `open_windows.go` behind identical exported signatures; behavior differences are documented in the platform files' doc comments (with the nofollow contract itself unified at `errors.Is(err, syscall.ELOOP)` on both). The one platform branch outside those files is the `runtime.GOOS == "windows"` check in `write.go`'s `checkRealDirInfo`, which refuses a directory junction exactly like a symlink.
 

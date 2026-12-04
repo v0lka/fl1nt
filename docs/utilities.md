@@ -16,11 +16,11 @@ The `pathutil` package provides reusable filesystem-path algorithms with **zero 
 func IsWithinPath(parent, child string) (bool, error)
 ```
 
-`IsWithinPath` returns `true` if `child` is equal to or a descendant of `parent`. Both paths are symlink-resolved through their longest existing prefix (`ResolveExistingPrefix`) before comparison, so it correctly handles OS-level symlinks like macOS `/var → /private/var` even when the paths do not exist on disk yet.
+`IsWithinPath` returns `true` if `child` is equal to or a descendant of `parent`. Both paths are symlink-resolved through their longest existing prefix — **strictly** (`ResolveExistingPrefixStrict`) — before comparison, so it correctly handles OS-level symlinks like macOS `/var → /private/var` even when the paths do not exist on disk yet.
 
 Both `parent` and `child` must be absolute paths — passing a relative path produces undefined results, so callers must resolve to absolute form first. The comparison is case-**sensitive**; `IsWithinPathFold(parent, child)` (same signature) is the case-insensitive variant that path-locality decisions need on case-insensitive filesystems (the default on macOS APFS and Windows NTFS), where `/Users/Foo` and `/Users/foo` denote the same location. `DetectCaseInsensitive(dir)` reports whether the filesystem at `dir` folds case, memoized per probed directory for the process lifetime. When `dir` does not exist (a brand-new session workspace), the probe climbs to the nearest existing ancestor directory and returns **that ancestor's** verdict: case-sensitivity is a property of the filesystem mount and is shared by the whole volume, so an ancestor answers correctly for the target — which means a non-existent `dir` on a case-insensitive mount still yields `true`, not `false`. The climb is **existence-only** — it never consults writability — so a `dir` that exists but is unwritable is **not** climbed past: the probe runs in `dir` itself, fails to create its temporary file, and the fail-safe `false` is returned and memoized. The fail-safe `false` is returned only when no usable existing ancestor is reachable at all (an unreachable root), or when the probe itself fails in that ancestor (an unwritable directory); a failed probe is memoized too, so a permanently read-only root is not re-probed forever.
 
-It returns an error when `parent` is empty (containment cannot be determined — fail closed; callers must guard empty roots explicitly before calling) or when `parent` and `child` live on different volumes (e.g. different Windows drives — `filepath.VolumeName` is empty on Unix, so that check is a no-op there).
+It returns an error when containment cannot be decided — fail closed: `parent` is empty, the paths live on different volumes (e.g. different Windows drives — `filepath.VolumeName` is empty on Unix, so that check is a no-op there), or either side's existing prefix cannot be inspected (permission denied, I/O error, a relative spelling with no existing component). A path that could not be resolved is never approved as contained; callers must treat the error as "not contained".
 
 ```go
 ok, err := pathutil.IsWithinPath("/home/user/project", "/home/user/project/src/main.go")
@@ -67,6 +67,14 @@ func ResolveExistingPrefix(path string) string
 ```
 
 `ResolveExistingPrefix` resolves symlinks on the **longest existing prefix** of `path`, then joins the non-existent suffix back. This is used when validating paths for files or directories that may not exist yet (e.g. write or mkdir tool targets) — `filepath.EvalSymlinks` fails on non-existent paths, so this function walks up the path until it finds a component that exists, resolves it, and reattaches the remainder.
+
+It is **best-effort**: when resolution fails (permission denied, I/O error, a relative spelling with no existing prefix) it returns the input spelling unchanged, so success and degradation are indistinguishable. Do not drive a containment or authorization decision from it — use `ResolveExistingPrefixStrict`, which reports the failure:
+
+```go
+func ResolveExistingPrefixStrict(path string) (string, error)
+```
+
+`ResolveExistingPrefixStrict` has the same resolution algorithm and error-free result for a merely non-existent tail; it returns an error exactly when the path cannot be inspected. `IsWithinPath`/`IsWithinPathFold` use it and fail closed.
 
 ```go
 // If "/ws/link" is a symlink to "/real/path" but "/ws/link/newfile.txt"
@@ -140,15 +148,18 @@ Platform behaviour:
 - **unix** — the open itself is `O_NONBLOCK`, and regularity is decided by `fstat` on the *already-open* descriptor. There is no `Stat`→`Open` window a racing local adversary could exploit (no TOCTOU).
 - **Windows** — named pipes live in the `\\.\pipe\` namespace and cannot appear at a filesystem path, so a plain open plus a handle-based regularity check is sufficient.
 
-### Open / OpenFile / OpenFileNoFollow
+### Open / OpenDir / OpenFile / OpenFileNoFollow
 
 ```go
 func Open(path string) (*os.File, error)
+func OpenDir(path string) (*os.File, error)
 func OpenFile(path string, flag int, perm fs.FileMode) (*os.File, error)
 func OpenFileNoFollow(path string, flag int, perm fs.FileMode) (*os.File, error)
 ```
 
-`Open` is the safe replacement for `os.Open`; `OpenFile` for `os.OpenFile`. `OpenFile` OR-s `O_NONBLOCK` into your flags, so a write-open of a reader-less FIFO returns `ENXIO` immediately (as an `*fs.PathError`) instead of waiting, and when a reader *is* present the post-open `fstat` refuses the FIFO with a `*NotRegularError`. Either way the caller never waits. On a regular file `O_NONBLOCK` has no effect, so the returned descriptor behaves like one from `os.OpenFile`.
+`Open` is the safe replacement for `os.Open`; `OpenFile` for `os.OpenFile`.
+
+`OpenDir` is the replacement when you intend to call `ReadDir` on a user-controlled path. The open is non-blocking and the already-open descriptor is `fstat`-checked to be a directory: a FIFO planted at the path returns immediately and is refused with a `*fs.PathError` wrapping `ErrNotDirectory` (a plain `os.Open` would block inside `open(2)` and only report the wrong kind on the first `ReadDir`). `OpenFile` OR-s `O_NONBLOCK` into your flags, so a write-open of a reader-less FIFO returns `ENXIO` immediately (as an `*fs.PathError`) instead of waiting, and when a reader *is* present the post-open `fstat` refuses the FIFO with a `*NotRegularError`. Either way the caller never waits. On a regular file `O_NONBLOCK` has no effect, so the returned descriptor behaves like one from `os.OpenFile`.
 
 `OpenFileNoFollow` adds `O_NOFOLLOW`: the kernel refuses to open a symbolic link at the **final** path component (`ELOOP`, wrapped in `*fs.PathError`) instead of resolving it, so a write-open can never be redirected through a planted symlink. Intermediate symlinks are still resolved by the kernel — use `MkdirAllReal` to build intermediate paths out of real directories only.
 
@@ -190,7 +201,7 @@ func CheckRealDirsBelow(from, path string) error
 - Pre-existing symbolic links anywhere in the path are **resolved once** to their real targets before anything is created. Ancestor links are ordinary operator/system structure (macOS makes `/var` a link to `/private/var`), so refusing them would break normal environments. Each resolved target must be a real directory: a link to a file (or other non-directory) at a component position returns a `*fs.PathError` wrapping `ErrNotDirectory`, and a dangling link returns a `*SymlinkError`.
 - The missing tail is created component by component. A link swapped into the component *being created* makes its `Mkdir` fail with `EEXIST`, and the re-check refuses whatever appeared instead of following it. A link swapped into an *already-created* intermediate component between two `Mkdir` calls can still redirect the remainder — pair it with `CheckRealDirsBelow` where the residual window matters.
 
-`MkdirAllRealWithin` adds a containment boundary: every pre-existing symbolic link anywhere in `dir`'s path must resolve to a target inside `root`, or the whole call fails with a `*SymlinkError` and nothing is created. `root` is resolved first (so an operator symlink on the anchor itself stays "operator intent"); links *below* the boundary are content-controlled and are refused when they escape it. Both paths must be absolute.
+`MkdirAllRealWithin` adds a containment boundary: the request is resolved **strictly** and a target outside `root` fails with a `*SymlinkError` before anything is created. The missing tail is then created through an `os.Root` opened on the boundary, so containment is enforced by the creating operation itself — the kernel resolves each component from the boundary's directory handle and refuses a link that escapes it, which closes the check-then-create TOCTOU window a path-based pre-check/post-check pair leaves open. `root` is resolved first (so an operator symlink on the anchor itself stays "operator intent"); links *below* the boundary are content-controlled and are refused when they escape it. Both paths must be absolute.
 
 `CheckRealDirsBelow(from, path)` verifies that every component of `path` strictly below `from` is a real directory, creating and following nothing. `from` and its ancestors are not inspected.
 
@@ -508,7 +519,7 @@ func NewMulti(logger *slog.Logger, roots ...string) (*Multi, error)
 func NewMultiFromResolvers(logger *slog.Logger, resolvers ...*Resolver) *Multi
 ```
 
-`NewResolver` walks `root` once, collecting every `.gitignore` and `.aiignore` file (root plus nested directories) and compiling their patterns into globs anchored relative to the root. `root` may be absolute or relative; it is canonicalized to an absolute, symlink-resolved form (via `pathutil.ResolveExistingPrefix`) so queries work regardless of the path form callers supply. `NewResolver` is `NewResolverContext` over `context.Background()`: the walk cannot be abandoned. `NewResolverContext` checks `ctx` on every directory entry and, once it is done, abandons the rest of the tree and returns a nil `Resolver` with an error wrapping ctx's error (detect via `errors.Is(err, context.Canceled)`); a cancelled build never publishes a half-collected resolver. A nil `ctx` means `context.Background()`.
+`NewResolver` walks `root` once, collecting every `.gitignore` and `.aiignore` file (root plus nested directories) and compiling their patterns into globs anchored relative to the root. `root` may be absolute or relative; it is canonicalized to an absolute, symlink-resolved form (via `pathutil.ResolveExistingPrefixStrict`) so queries work regardless of the path form callers supply. Resolution is strict: a root whose existing prefix cannot be inspected (permission denied, I/O error) fails construction rather than degrading to the raw spelling, because a root left in a different path form than the query paths is exactly the mismatch that makes every ignored file report as not ignored. `NewResolver` is `NewResolverContext` over `context.Background()`: the walk cannot be abandoned. `NewResolverContext` checks `ctx` on every directory entry and, once it is done, abandons the rest of the tree and returns a nil `Resolver` with an error wrapping ctx's error (detect via `errors.Is(err, context.Canceled)`); a cancelled build never publishes a half-collected resolver. A nil `ctx` means `context.Background()`.
 
 `NewMulti` builds a `Resolver` per root and answers queries by delegating to whichever root contains the path. It requires at least one root and fails all-or-nothing when any root's resolver cannot be built; `logger` drives debug-level diagnostics (pass nil to suppress). `NewMultiFromResolvers` wraps pre-built resolvers instead — no re-walk, nil entries filtered, `nil` returned when nothing non-nil is supplied — for callers that want per-root error handling (skip an unreadable work directory rather than fail the whole workspace). Both `Resolver` and `Multi` satisfy [`ignore.IgnoreChecker`](#ignored) and, structurally, the identically-shaped `tools.IgnoreChecker` (`Ignored(absPath string, isDir bool) bool`): `ignore` declares its own exported `IgnoreChecker`, while `tools` declares a separate copy of the same shape and never imports `ignore` — so the host, not the engine, wires an `ignore` value into tool context.
 
@@ -567,7 +578,7 @@ func (m *Multi) Ignored(absPath string, isDir bool) bool
 
 `IgnoreChecker` is the abstraction tools depend on: given an absolute path and whether it is a directory, report whether it is ignored. Both `Resolver` and `Multi` satisfy it.
 
-`Ignored` reports whether an absolute path is ignored. `absPath` is canonicalized via longest-existing-prefix symlink resolution and then converted to a root-relative path, making the resolver robust to either path form callers supply (raw `/tmp/...` or resolved `/private/tmp/...`). Paths outside all known roots are never ignored (matching the `IgnoreChecker` contract).
+`Ignored` reports whether an absolute path is ignored. `absPath` is canonicalized via STRICT longest-existing-prefix symlink resolution and then converted to a root-relative path, making the resolver robust to either path form callers supply (raw `/tmp/...` or resolved `/private/tmp/...`). Paths outside all known roots are never ignored (matching the `IgnoreChecker` contract), and neither is a relative spelling — it names no location and cannot be inside an absolute root. Only a path whose existing prefix exists but cannot be INSPECTED (permission denied, I/O error) is answered "ignored": fail closed, because such a path may sit inside an ignored subtree. The multi-root `Multi` resolves the same question with `pathutil.IsWithinPath(Fold)` and treats a different-volume error as a decided "outside" rather than an undecidable one.
 
 Directory semantics follow standard gitignore: if any ancestor directory is ignored, the path is ignored too.
 

@@ -74,7 +74,7 @@ A profile lives at `<agents-dir>/<name>/AGENT.md`. The file is YAML frontmatter 
 | `skills` | Optional. Comma-list of skill names the subagent must have activated. Each name must match the `name` shape; an empty item, a duplicate, or an invalid name is a `ParseError`. |
 | unknown keys | Silently ignored — not-yet-supported frontmatter fields (temperature/top-p, per-tool policy, mode, resources) do not break parsing. |
 
-A profile whose `name` does not match its parent directory name is rejected. A missing opening or closing `---` frontmatter delimiter is a parse error; the `---` must be at the start of a line so that `---` inside YAML string values is not mistaken for a delimiter.
+A profile whose `name` does not match its parent directory name is rejected. A missing opening or closing `---` frontmatter delimiter is a parse error. The opening delimiter must be the document's first line — an optional UTF-8 BOM and at most one leading blank line may precede it, so leading text is never silently dropped. Each delimiter must occupy a whole line: `---`, optional spaces/tabs (invisible trailing whitespace, which HEAD tolerated), an optional `\r`, then `\n` (a closing delimiter at end-of-string with an empty body is also accepted); `---junk` is therefore rejected, and `---` inside a YAML string value is not mistaken for a delimiter. The frontmatter splitter is a deliberate copy of the `skills` parser's (the packages must not import each other) and the two copies are kept in sync by hand.
 
 ## ToolPreference
 

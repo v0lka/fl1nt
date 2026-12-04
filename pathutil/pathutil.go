@@ -4,6 +4,7 @@ package pathutil
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,9 +32,13 @@ import (
 // case-insensitive filesystems (the default on macOS and Windows), where
 // "/Users/Foo" and "/Users/foo" denote the same location.
 //
-// Returns an error when parent is empty (containment cannot be determined —
-// callers must guard empty roots explicitly) or when parent and child live on
-// different volumes (e.g. different Windows drives).
+// Returns an error when containment cannot be decided: parent is empty, parent
+// and child live on different volumes (e.g. different Windows drives), or
+// either path's existing prefix cannot be resolved (permission denied, I/O
+// error, or a relative spelling with no existing component). Resolution is
+// strict — see [ResolveExistingPrefixStrict] — so a path that could not be
+// inspected never counts as contained; callers must treat an error as "not
+// contained" (fail closed).
 func IsWithinPath(parent, child string) (bool, error) {
 	return isWithinPath(parent, child, false)
 }
@@ -65,6 +70,14 @@ func IsWithinPathFold(parent, child string) (bool, error) {
 	return isWithinPath(parent, child, true)
 }
 
+// ErrDifferentVolume marks a DECIDED containment verdict: parent and child live
+// on different volumes (e.g. two Windows drives) and therefore cannot nest.
+// [IsWithinPath] and [IsWithinPathFold] return it alongside a false result so
+// callers can tell "certainly outside" from "containment could not be decided"
+// (an uninspectable component, which those callers treat fail-closed). It never
+// appears on Unix, where filepath.VolumeName is empty for every path.
+var ErrDifferentVolume = errors.New("pathutil: parent and child on different volumes")
+
 // isWithinPath is the shared implementation of [IsWithinPath] (case-sensitive)
 // and [IsWithinPathFold] (case-insensitive). When fold is true, both resolved
 // paths are lowercased so the final containment check is case-insensitive.
@@ -87,7 +100,10 @@ func isWithinPath(parent, child string, fold bool) (bool, error) {
 	if parent == "" {
 		return false, errors.New("pathutil: empty parent path — containment cannot be determined")
 	}
-	parentResolved := ResolveExistingPrefix(filepath.Clean(parent))
+	parentResolved, err := ResolveExistingPrefixStrict(filepath.Clean(parent))
+	if err != nil {
+		return false, fmt.Errorf("pathutil: cannot determine containment (parent): %w", err)
+	}
 	// The child is deliberately NOT lexically cleaned before resolution.
 	// filepath.Clean collapses "symlink/.." into a single directory jump
 	// that erases the link before any symlink is resolved, so a link
@@ -98,7 +114,17 @@ func isWithinPath(parent, child string, fold bool) (bool, error) {
 	// component order: EvalSymlinks inside ResolveExistingPrefix resolves
 	// each symlink as it is encountered and evaluates ".." segments in that
 	// same OS order. Only the trusted parent root keeps its Clean.
-	childResolved := ResolveExistingPrefix(child)
+	//
+	// Resolution is STRICT: a child whose existing prefix cannot be
+	// inspected (permission denied, I/O error, a relative spelling) fails
+	// the predicate instead of being compared in its unverified spelling.
+	// Best-effort resolution would let an unresolvable — and therefore
+	// unprovable — path pass a boundary check purely because its spelling
+	// looked contained.
+	childResolved, err := ResolveExistingPrefixStrict(child)
+	if err != nil {
+		return false, fmt.Errorf("pathutil: cannot determine containment (child): %w", err)
+	}
 	if fold {
 		parentResolved = strings.ToLower(parentResolved)
 		childResolved = strings.ToLower(childResolved)
@@ -108,7 +134,7 @@ func isWithinPath(parent, child string, fold bool) (bool, error) {
 	// live in different roots and cannot nest. filepath.VolumeName is empty on
 	// Unix, so this is a no-op there.
 	if filepath.VolumeName(parentResolved) != filepath.VolumeName(childResolved) {
-		return false, errors.New("pathutil: parent and child on different volumes")
+		return false, ErrDifferentVolume
 	}
 
 	// Decide containment with an explicit prefix check: child is within parent
@@ -306,31 +332,68 @@ func probeCaseInsensitive(dir string) bool {
 // calling filepath.Dir (which Clean()s and would erase the link before the
 // next resolution attempt).
 func ResolveExistingPrefix(path string) string {
+	resolved, err := resolveExistingPrefix(path)
+	if err != nil {
+		// Best-effort contract: a path that cannot be resolved is returned in
+		// its original spelling. Callers deciding CONTAINMENT must not use this
+		// form (success and degradation are indistinguishable) — use
+		// [ResolveExistingPrefixStrict] or [IsWithinPath], which fail closed.
+		return path
+	}
+	return resolved
+}
+
+// ResolveExistingPrefixStrict resolves symlinks on the longest existing prefix
+// of path exactly like [ResolveExistingPrefix], but reports a failure to
+// resolve instead of silently returning the original spelling.
+//
+// It is the resolution primitive for security decisions: a containment check
+// that degrades to the caller's spelling cannot tell "the path really is
+// here" from "the path could not be inspected (permission denied, I/O error,
+// a relative spelling)" and may therefore approve a path it never resolved.
+// [IsWithinPath] and [IsWithinPathFold] use this variant and fail closed on
+// any error.
+//
+// A path whose components simply do not exist yet is NOT an error: resolution
+// climbs to the longest existing prefix and joins the raw remainder, exactly
+// as [ResolveExistingPrefix] does. The error cases are a non-ErrNotExist
+// failure (permission denied, I/O error) and a relative spelling that runs
+// out of components before any existing prefix is found.
+func ResolveExistingPrefixStrict(path string) (string, error) {
+	return resolveExistingPrefix(path)
+}
+
+// resolveExistingPrefix is the shared implementation: resolve the longest
+// existing prefix of path, joining the raw remainder.
+func resolveExistingPrefix(path string) (string, error) {
 	candidate := path
 	for {
 		resolved, err := filepath.EvalSymlinks(candidate)
 		if err == nil {
 			if candidate == path {
-				return resolved
+				return resolved, nil
 			}
 			// Join the RAW remainder: it may still contain "symlink/.."
 			// sequences that must not be lexically collapsed against the
 			// resolved prefix. Everything in `resolved` is a real directory
 			// by construction, so the single Clean inside Join matches what
 			// the OS would do with the remaining components.
-			return filepath.Join(resolved, path[len(candidate):])
+			return filepath.Join(resolved, path[len(candidate):]), nil
 		}
 		if errors.Is(err, os.ErrNotExist) {
 			parent, ok := rawParent(candidate)
 			if !ok {
-				// No separator left (relative path at its top) — return as-is.
-				return path
+				// No separator left (relative path at its top) — nothing
+				// existing to resolve, and containment is undefined for a
+				// relative spelling.
+				return "", fmt.Errorf("pathutil: cannot resolve %q: no existing prefix (relative path): %w", path, err)
 			}
 			candidate = parent
 			continue
 		}
-		// Permission or other error — return as-is.
-		return path
+		// Permission or other error — the caller must decide, and every
+		// security-relevant caller treats it as a refusal.
+		return "", fmt.Errorf("pathutil: resolve %q: %w", path, err)
 	}
 }
 

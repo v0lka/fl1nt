@@ -178,7 +178,14 @@ func SafeResolvePath(ctx context.Context, baseDir, relPath string) (string, erro
 	// ResolveExistingPrefix resolves symlinks on the longest existing prefix and
 	// joins the non-existent suffix back, so partially-existing paths are still
 	// symlink-checked (no textual-only fallback).
-	cleanAbs := filepath.Clean(pathutil.ResolveExistingPrefix(joined))
+	// Strict resolution: a path whose existing prefix cannot be inspected
+	// (permission denied, I/O error) must fail the call instead of being
+	// containment-checked in its unverified spelling.
+	resolved, err := pathutil.ResolveExistingPrefixStrict(joined)
+	if err != nil {
+		return "", fmt.Errorf("resolving skill resource path %q: %w", relPath, err)
+	}
+	cleanAbs := filepath.Clean(resolved)
 	if cleanAbs != cleanBase {
 		// Use the session case-sensitivity-aware containment check so a skill
 		// resource written with different casing than the skill directory is

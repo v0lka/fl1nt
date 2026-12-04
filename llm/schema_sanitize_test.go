@@ -58,7 +58,11 @@ func TestSanitizeSchemaForOpenAI(t *testing.T) {
 		}
 	})
 
-	t.Run("OpenAIForcesAdditionalPropertiesFalse", func(t *testing.T) {
+	// A declared open object is the caller's intent, not a defect to normalize
+	// away: collapsing it to false told the model the object accepts no members
+	// at all, which emptied e2s_step's state_patch. The strict-mode fence for
+	// such a schema is disabling strict on the tool, not editing the schema.
+	t.Run("OpenAIPreservesDeclaredOpenObject", func(t *testing.T) {
 		schema := json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -74,9 +78,8 @@ func TestSanitizeSchemaForOpenAI(t *testing.T) {
 			t.Fatalf("failed to parse result: %v", err)
 		}
 
-		additionalProps := parsed["additionalProperties"]
-		if additionalProps != false {
-			t.Errorf("additionalProperties = %v, expected false (strict mode forces false)", additionalProps)
+		if additionalProps := parsed["additionalProperties"]; additionalProps != true {
+			t.Errorf("additionalProperties = %v, expected true (declared value is preserved)", additionalProps)
 		}
 	})
 
@@ -732,7 +735,10 @@ func TestSanitizeSchemaForOpenAI(t *testing.T) {
 		}
 	})
 
-	t.Run("OpenAIForcesAdditionalPropertiesFalseOnNested", func(t *testing.T) {
+	// A declared open object survives normalization at every nesting depth; the
+	// strict-mode fence for such a schema is disabling strict on the tool, not
+	// rewriting the caller's declaration into "accepts nothing".
+	t.Run("OpenAIPreservesDeclaredOpenObjectOnNested", func(t *testing.T) {
 		schema := json.RawMessage(`{
 			"type": "object",
 			"properties": {
@@ -754,14 +760,14 @@ func TestSanitizeSchemaForOpenAI(t *testing.T) {
 			t.Fatalf("failed to parse result: %v", err)
 		}
 
-		if parsed["additionalProperties"] != false {
-			t.Error("root additionalProperties should be false")
+		if parsed["additionalProperties"] != true {
+			t.Errorf("root additionalProperties = %v, want true (declared value is preserved)", parsed["additionalProperties"])
 		}
 
 		props := parsed["properties"].(map[string]interface{}) //nolint:errcheck // test: schema structure is known
 		config := props["config"].(map[string]interface{})     //nolint:errcheck // test: schema structure is known
-		if config["additionalProperties"] != false {
-			t.Error("config.additionalProperties should be false")
+		if config["additionalProperties"] != true {
+			t.Errorf("config.additionalProperties = %v, want true (declared value is preserved)", config["additionalProperties"])
 		}
 	})
 
@@ -842,8 +848,8 @@ func TestSanitizeSchemaForOpenAI(t *testing.T) {
 
 		// traces.items.properties.metadata assertions
 		metadata := itemProps["metadata"].(map[string]interface{}) //nolint:errcheck // test: schema structure is known
-		if metadata["additionalProperties"] != false {
-			t.Error("metadata.additionalProperties should be false (forced from true)")
+		if metadata["additionalProperties"] != true {
+			t.Errorf("metadata.additionalProperties = %v, want true (declared value is preserved)", metadata["additionalProperties"])
 		}
 		metaReq, ok := metadata["required"].([]interface{})
 		if !ok || len(metaReq) != 1 || metaReq[0] != "tags" {

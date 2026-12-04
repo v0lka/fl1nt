@@ -1,7 +1,9 @@
 // Command example08 demonstrates the fl1nt tool-safety building blocks:
 //
-//   - deterministic shell-command analysis (flowsh criteria C1–C10) for
-//     bash_exec, mapped to a typed JudgeOutcome;
+//   - deterministic shell-command analysis (flowsh criteria C1–C10) for the
+//     platform's shell tool — bash_exec off Windows, posh_exec on Windows,
+//     selected in shell_unix.go / shell_windows.go — mapped to a typed
+//     JudgeOutcome;
 //   - the judge escalation funnel inside ToolRegistry (a PolicyAlwaysAllow
 //     tool whose Judge flags a call is escalated to ConfirmFunc, never
 //     auto-run);
@@ -34,7 +36,16 @@ func main() {
 	ctx := tools.WithWorkspacePath(context.Background(), work)
 	ctx = tools.WithTempDir(ctx, os.TempDir())
 
-	fmt.Println("=== 1. deterministic shell analysis (C1–C10) ===")
+	// The granted shell tool is platform-gated (bash_exec off Windows,
+	// posh_exec on Windows); newShellTool — see shell_unix.go /
+	// shell_windows.go — is the example's only platform-specific seam, and the
+	// returned name also selects the flowsh analysis dialect.
+	shellTool, shellName, err := newShellTool()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Printf("=== 1. deterministic shell analysis (C1–C10, %s) ===\n", shellName)
 	commands := []struct {
 		label string
 		cmd   string
@@ -47,7 +58,7 @@ func main() {
 	}
 	for _, c := range commands {
 		input := json.RawMessage(fmt.Sprintf(`{"command":%q}`, c.cmd))
-		a, err := tools.AnalyzeShellCommandForJudge(ctx, "bash_exec", input)
+		a, err := tools.AnalyzeShellCommandForJudge(ctx, shellName, input)
 		if err != nil {
 			fmt.Printf("  %-20s analysis error: %v\n", c.label, err)
 			continue
@@ -65,16 +76,12 @@ func main() {
 			a.Outcome.ReasonCode, strings.Join(codes, ", "))
 	}
 
-	fmt.Println("\n=== 2. attached analysis -> ShellJudgeOutcome (registry Judge) ===")
-	bt, err := builtins.NewBashExecTool(nil)
-	if err != nil {
-		log.Fatal(err)
-	}
+	fmt.Printf("\n=== 2. attached analysis -> ShellJudgeOutcome (registry Judge, %s) ===\n", shellName)
 	reg := tools.NewToolRegistry()
-	reg.Register(bt)
+	reg.Register(shellTool)
 	// Treat shell as auto-allowed, but keep the deterministic floor: the
 	// shell tool's Judge returns the pre-attached analysis verbatim.
-	reg.SetPolicyOverride("bash_exec", tools.PolicyAlwaysAllow)
+	reg.SetPolicyOverride(shellName, tools.PolicyAlwaysAllow)
 	reg.SetConfirmFunc(func(_ context.Context, req tools.ConfirmationRequest) (tools.ConfirmationResponse, error) {
 		fmt.Printf("  [confirm] tool=%s severity=%s code=%q\n  reasoning: %s\n",
 			req.ToolName, severityName(req.JudgeSeverity), req.JudgeReasonCode, firstLine(req.JudgeReasoning))
@@ -82,22 +89,22 @@ func main() {
 	})
 
 	// (a) Benign: analysis allows, so the registry executes it.
-	benign := json.RawMessage(`{"command":"echo hello from bash_exec"}`)
-	aBenign, _ := tools.AnalyzeShellCommandForJudge(ctx, "bash_exec", benign)
+	benign := json.RawMessage(`{"command":"echo hello from the shell tool"}`)
+	aBenign, _ := tools.AnalyzeShellCommandForJudge(ctx, shellName, benign)
 	ctxBenign := tools.WithShellAnalysis(ctx, aBenign, nil)
-	res, err := reg.Execute(ctxBenign, "bash_exec", benign)
+	res, err := reg.Execute(ctxBenign, shellName, benign)
 	fmt.Printf("  benign -> isError=%v output=%q\n", res.IsError, strings.TrimSpace(res.Content))
 
 	// (b) Dangerous: analysis denies hard -> escalated -> ConfirmFunc denies.
 	danger := json.RawMessage(`{"command":"rm -rf /"}`)
-	aDanger, _ := tools.AnalyzeShellCommandForJudge(ctx, "bash_exec", danger)
+	aDanger, _ := tools.AnalyzeShellCommandForJudge(ctx, shellName, danger)
 	ctxDanger := tools.WithShellAnalysis(ctx, aDanger, nil)
-	res, err = reg.Execute(ctxDanger, "bash_exec", danger)
+	res, err = reg.Execute(ctxDanger, shellName, danger)
 	fmt.Printf("  dangerous -> isError=%v goErr=%v\n", res.IsError, err)
 
 	// (c) An analysis ERROR fails closed.
 	ctxErr := tools.WithShellAnalysis(ctx, nil, fmt.Errorf("analyzer unavailable"))
-	res, _ = reg.Execute(ctxErr, "bash_exec", benign)
+	res, _ = reg.Execute(ctxErr, shellName, benign)
 	fmt.Printf("  analysis error -> isError=%v code=%q\n", res.IsError, res.ErrorKind)
 
 	fmt.Println("\n=== 3. symlink-escape detection ===")

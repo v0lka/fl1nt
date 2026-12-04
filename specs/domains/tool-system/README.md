@@ -57,6 +57,10 @@ const (
     PolicyAlwaysDeny
     PolicyUserConfirm
 )
+// The value set is CLOSED — ToolPolicy.Valid reports whether a value is one
+// of the three constants above; any other value is treated as
+// PolicyUserConfirm at every enforcement point (ParseToolPolicy for strings,
+// ToolRegistry.Execute and SetPolicyOverride for numbers).
 
 // Optional per-tool safety heuristic. JudgeOutcome carries Allow, Reason,
 // Severity, and ReasonCode: JudgeSeverityHard (the zero value — fail-closed)
@@ -87,7 +91,7 @@ Beyond the contract types above, `tools` exports the recognizers and context plu
 
 | Export | Role |
 | --- | --- |
-| `ParseToolPolicy(s)` | maps a policy string (`always_allow`, `always_deny`, `user_confirm`) to its constant; an unrecognized string falls back to `PolicyUserConfirm` (fail-closed) |
+| `ParseToolPolicy(s)` | maps a policy string (`always_allow`, `always_deny`, `user_confirm`) to its constant; an unrecognized string falls back to `PolicyUserConfirm` (fail-closed). The numeric side has the matching guard: `ToolPolicy.Valid()` reports membership in the closed set, `SetPolicyOverride` clamps an invalid value to `PolicyUserConfirm`, and `Execute` routes an unrecognized effective policy to the same confirmation funnel |
 | `ExtractJSONStrings(data)` | recursively collects every string value from a `json.Unmarshal` result (maps, slices, strings) |
 | `ExtractPaths(s)` | extracts absolute POSIX/Windows path-like substrings; skips separator-run tokens and treats `/` after a path-component character as a relative-path separator |
 | `HasRelativeEscape(s)` | reports a `..` parent-directory segment in a relative path — the fail-closed counterpart to `ExtractPaths` for relative escape spellings |
@@ -122,7 +126,9 @@ ToolRegistry.Execute(ctx, name, input)
 └─ 3. Resolve effective policy (per-tool override, else the tool's DefaultPolicy):
       ├─ PolicyAlwaysAllow  → execute (escalate to confirmation if a ToolJudger flags it)
       ├─ PolicyAlwaysDeny   → reject with an error result (unspecified class)
-      └─ PolicyUserConfirm  → consult ConfirmFunc; DENIED (fail-closed) if none configured
+      ├─ PolicyUserConfirm  → consult ConfirmFunc; DENIED (fail-closed) if none configured
+      └─ anything else      → treated as PolicyUserConfirm: the confirmation funnel,
+                              DENIED (fail-closed) if no ConfirmFunc is configured
 ```
 
 **Result class at the pre-execution gates (1–2).** Both gates reject the call before the tool's own logic runs, and both stamp `ToolResult.ErrorKind == ToolErrorInvalidCall` so the executor, its emitters and `Step.ErrorKind` can tell a *fix-your-arguments* failure from a genuine execution failure without parsing the prose. The same class is stamped by `ParseInputError` (the tool could not decode its input), by the executor's batch pre-flight aggregate and nested-batch guard, and by every builtin's own argument-contract check (`InvalidCallResult("validation error: …")`). `ErrorResult` is the one constructor that keeps the zero kind: it is the documented "unspecified" class for a tool that ran and failed.
@@ -152,6 +158,7 @@ This is defense-in-depth (OWASP ASI02-R2), not a policy gate: it complements, ne
 - The registry is thread-safe (`sync.RWMutex`).
 - `Execute` validates the call input structurally (`ValidateToolInput`) before any policy or override is consulted; the check fails OPEN — an unmodeled schema construct never blocks a call the tool itself would accept. Opt out with `SetInputValidationEnabled(false)` (enabled by default).
 - `Execute` is **fail-closed**: a `PolicyUserConfirm` tool with no `ConfirmFunc` configured is DENIED — mutating tools never execute silently.
+- The `ToolPolicy` set is **closed**: `ToolPolicy.Valid()` reports membership, `SetPolicyOverride` clamps an out-of-range value to `PolicyUserConfirm`, and `Execute` makes `PolicyAlwaysAllow` an explicit case with a fail-closed default branch — an unknown policy (a typo, an untyped conversion, a constant from a newer version) always goes through the confirmation funnel and never falls through to unguarded execution.
 - A `PolicyAlwaysAllow` tool may implement `ToolJudger` to escalate a call to confirmation; a denied escalation is also fail-closed.
 - `ShellJudgeOutcome` defers to the deterministic analysis attached via `WithShellAnalysis`: with nothing attached it returns the empty outcome, and with an attached analysis that carries an error it fails closed with the canonical `command_analysis_unavailable` code.
 - An MCP tool may **not** shadow an already-registered non-MCP tool of the same name — `RegisterWithSource` and `RegisterWithSourceCategory` both return an error on shadowing; the log-and-skip lives at the MCP gateway call site (`RegisterTools`/`Reconfigure` log "MCP tool registration rejected" and continue). A built-in tool can always replace an MCP tool; an MCP server re-registering its own tools is allowed.
@@ -169,6 +176,8 @@ registry.ClearPolicyOverride("bash_exec")
 registry.SetConfirmFunc(myConfirmFunc)   // consulted for PolicyUserConfirm + judge escalation
 registry.SetInputValidationEnabled(false) // opt out of pre-dispatch input validation (enabled by default)
 ```
+
+`SetPolicyOverride` accepts only the closed `ToolPolicy` set: an out-of-range value is stored as `PolicyUserConfirm` (confirmation required) rather than being passed through. Combined with `Execute`'s fail-closed default branch, neither a mistyped override nor a tool reporting an unknown `DefaultPolicy()` can disable the confirmation funnel.
 
 Stage 1 truncation limits are configured per tool on the executor; tool result budget (Stage 2) is configured on the executor's `ToolResultBudget`.
 
