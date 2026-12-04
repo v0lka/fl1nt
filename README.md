@@ -32,7 +32,7 @@ Two standing criteria gate every change:
 - `make lint` — golangci-lint (config in `.golangci.yml`, v2 schema; runs the enabled linters, `govet` among them, plus the `gofmt` formatter)
 - CI (`.github/workflows/ci.yml`) runs lint + test + build on Linux, macOS and Windows with the pinned Go toolchain and a pinned `golangci-lint`
 
-Code agent guidance lives in [AGENTS.md](AGENTS.md). Formal specifications live in [specs/](specs/) — start at [specs/INDEX.md](specs/INDEX.md). The security policy lives in [SECURITY.md](SECURITY.md).
+Code agent guidance lives in [AGENTS.md](AGENTS.md). Formal specifications live in [specs/](specs/) — start at [specs/INDEX.md](specs/INDEX.md). Prose guides with runnable examples live in [docs/](docs/README.md). The security policy lives in [SECURITY.md](SECURITY.md).
 
 ## Cross-repository development workspace
 

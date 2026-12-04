@@ -32,6 +32,17 @@
 | UTF-8 string helpers (truncation, invisible content)            | [domains/strutil.md](domains/strutil.md) |
 | Append-safe compressed logging (gzip/zstd, xz rejected)         | [domains/appendcodec.md](domains/appendcodec.md) |
 | The consumer-agnostic boundary, dependency floor, `go.work` placement | [decisions/001-consumer-agnostic-boundary.md](decisions/001-consumer-agnostic-boundary.md) |
+| Symlink walk scope, literal-path extraction, `symlink_suspicious` retention | [decisions/006-symlink-walk-literal-paths-only.md](decisions/006-symlink-walk-literal-paths-only.md) |
+| The `mvdan.cc/sh/v3` shell-parser dependency (why an AST, alternatives rejected) | [decisions/011-mvdan-shell-parser-for-symlink-detection.md](decisions/011-mvdan-shell-parser-for-symlink-detection.md) |
+| Exec-scope criterion C10, non-canonical hardness, severity-first winner selection | [decisions/007-c10-exec-scope-criterion.md](decisions/007-c10-exec-scope-criterion.md), [domains/tool-system/README.md](domains/tool-system/README.md) |
+| One-shot service client design, two-nudge policy, reason-off tiers, judge caller | [decisions/008-unified-oneshot-service-client.md](decisions/008-unified-oneshot-service-client.md), [domains/oneshot.md](domains/oneshot.md) |
+| Request-scoped streaming channel (`DeltaSink`, `deltaGuard`, provider support) | [decisions/009-opt-in-request-scoped-streaming.md](decisions/009-opt-in-request-scoped-streaming.md), [domains/llm-providers.md](domains/llm-providers.md#streaming) |
+| Anthropic prompt-cache breakpoints and thinking-block round-trip | [decisions/013-anthropic-prompt-caching-thinking-carriage.md](decisions/013-anthropic-prompt-caching-thinking-carriage.md), [domains/llm-providers.md](domains/llm-providers.md) |
+| Tool results carrying images (vision loop), eviction and compaction flattening | [decisions/015-tool-result-image-channel.md](decisions/015-tool-result-image-channel.md), [contracts/tools.md](contracts/tools.md) |
+| Output-token truncation signal (`TruncatedByTokenLimit`) independent of `StopReason` | [decisions/016-truncated-by-token-limit-signal.md](decisions/016-truncated-by-token-limit-signal.md), [contracts/llm-providers.md](contracts/llm-providers.md) |
+| Append-safe compressed logging (gzip/zstd framing, one encoder per path) | [decisions/010-appendcodec-gzip-zstd-xz-rejected.md](decisions/010-appendcodec-gzip-zstd-xz-rejected.md) |
+| Per-call provider pinning, unknown-provider errors, dump composition | [decisions/012-per-request-provider-override.md](decisions/012-per-request-provider-override.md) |
+| Task-oriented guides with runnable examples | [../docs/README.md](../docs/README.md) |
 
 ## Package Layout (import direction flows downward, never the reverse)
 
@@ -96,7 +107,17 @@ specs/
     ├── 002-shell-analysis-digest-contract.md shell-analysis digest: schema tag, criteria, marker, signature
     ├── 003-per-provider-tls-pinning.md       SPKI pin, proxy-wins, bypass re-arm, resolver table
     ├── 004-adaptive-llm-request-budgets.md   learned per-model deadlines, classes, escalation, kill-switch
-    └── 005-tool-error-kind-contract.md       invalid_call/execution classes and the AST guard
+    ├── 005-tool-error-kind-contract.md       invalid_call/execution classes and the AST guard
+    ├── 006-symlink-walk-literal-paths-only.md  symlink walk is a literal-path extractor
+    ├── 007-c10-exec-scope-criterion.md       exec-scope criterion C10 and the digest re-baseline
+    ├── 008-unified-oneshot-service-client.md unified one-shot client, nudges, failure policies
+    ├── 009-opt-in-request-scoped-streaming.md  request-scoped `DeltaSink`, `deltaGuard`, provider support
+    ├── 010-appendcodec-gzip-zstd-xz-rejected.md  append-safe codecs: gzip/zstd, xz rejected
+    ├── 011-mvdan-shell-parser-for-symlink-detection.md  why an AST shell parser, alternatives rejected
+    ├── 012-per-request-provider-override.md  per-request provider pin on ChatRequest
+    ├── 013-anthropic-prompt-caching-thinking-carriage.md  cache breakpoints, thinking round-trip, narrowed fail-safe
+    ├── 015-tool-result-image-channel.md      tool result images: carriage, eviction, compaction flattening
+    └── 016-truncated-by-token-limit-signal.md  advisory truncation signal beside StopReason
 ```
 
 ## Decisions
@@ -108,5 +129,15 @@ specs/
 | [003](decisions/003-per-provider-tls-pinning.md) | Per-provider TLS pinning | The SPKI pin as the only switch, proxy-wins with bypass re-arming, the non-https refusal, the resolver table and the direct-dial clone |
 | [004](decisions/004-adaptive-llm-request-budgets.md) | Adaptive LLM request budgets | Learned per-model deadlines (D1–D11), class envelopes, ×2 escalation, the `AdaptiveEnabled` kill-switch and the budget `RoundTripper` |
 | [005](decisions/005-tool-error-kind-contract.md) | Tool-error-kind contract | The `invalid_call` / `execution` / unspecified classes, the remedy rule that assigns them, and the executable AST guard |
+| [006](decisions/006-symlink-walk-literal-paths-only.md) | Symlink walk is a literal-path extractor | The `suspicious` flag and the expansion-benign machinery are gone; dynamic constructs are the shell-analysis criteria's domain, and `symlink_suspicious` survives only as a published code |
+| [007](decisions/007-c10-exec-scope-criterion.md) | The C10 exec-scope criterion | A bounded direct code-execution/process-spawn effect with a resolvable target outside every session root fires the hard, non-canonical `command_exec_outside_roots`, and severity-first winner selection keeps the hard C10 above the soft C9 |
+| [008](decisions/008-unified-oneshot-service-client.md) | Unified one-shot service client | One `oneshot.Do` loop with exactly two corrective nudges, caller-owned timeout, tier-Off reasoning, catalog temperature, and judges that ride the router instead of pinning a provider/model pair |
+| [009](decisions/009-opt-in-request-scoped-streaming.md) | Opt-in request-scoped streaming channel | `ChatRequest.DeltaSink` + `StreamDelta` carry deltas without a new interface method, the assembled response is unchanged, and the router's `deltaGuard` refuses to retry an attempt that already delivered text |
+| [010](decisions/010-appendcodec-gzip-zstd-xz-rejected.md) | Append-safe codec writers | gzip and zstd only, one live encoder per path enforced by an advisory lock, xz rejected for lack of a usable `Flush` |
+| [011](decisions/011-mvdan-shell-parser-for-symlink-detection.md) | mvdan.cc/sh/v3 for symlink-traversal detection | The shell tool resolves argument paths with a real AST rather than string matching; the dependency is confined to `tools/symlink.go` |
+| [012](decisions/012-per-request-provider-override.md) | Per-request provider override on `ChatRequest` | An additive `Provider` field routes one call to a named provider, an unknown name is an immediate non-retryable error, and the legacy path stays byte-identical |
+| [013](decisions/013-anthropic-prompt-caching-thinking-carriage.md) | Anthropic prompt caching and thinking carriage | Three `cache_control` breakpoints on cache-armed requests, signed thinking blocks round-trip byte-for-byte, and the blanket thinking fail-safe narrows to the one shape the API rejects |
+| [015](decisions/015-tool-result-image-channel.md) | Tool result image channel | `ToolResult.Images` threads to `Step.Images` and the tool-role message's content blocks; eviction names the re-call recovery path, compaction flattens to `[image attached]` |
+| [016](decisions/016-truncated-by-token-limit-signal.md) | Truncated-by-token-limit signal | `ChatResponse.TruncatedByTokenLimit` is set from the raw wire signal before any `tool_use` stop-reason override, and stays strictly advisory |
 
-Cross-repository decisions (the extraction program, the descend waves, the spec split, the cross-repository `go.work` cycle) are recorded in the consuming repositories' `specs/decisions/` and are never duplicated here. Numbering starts at `001` and covers fl1nt-internal decisions only.
+Cross-repository decisions (the extraction program, the descend waves, the spec split, the cross-repository `go.work` cycle) are recorded in the consuming repositories' `specs/decisions/` and are never duplicated here. Numbering starts at `001` and covers fl1nt-internal decisions only. Number `014` is intentionally absent from this log: that decision is engine-side (loop completion at a step-budget boundary) and is not fl1nt-internal, so the slot is never filled here.

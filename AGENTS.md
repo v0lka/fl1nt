@@ -12,6 +12,8 @@ It carries the threat model sketch, the hard constraints (fail-closed defaults, 
 
 Formal design specifications live in [`specs/`](specs/) — see [`specs/INDEX.md`](specs/INDEX.md) for navigation and [`specs/META.md`](specs/META.md) for formats and update rules. The spec set here is the canonical documentation of every primitive domain. Before making structural changes, read the relevant spec; before creating or updating one, follow META.md. Decisions that shape a primitive are recorded in [`specs/decisions/`](specs/decisions/) (numbering starts at `001`) and argued against in this repository; a spec never has to reach into another repository's decision log to justify local behavior. The boundary rules that govern this repository are [decision 001](specs/decisions/001-consumer-agnostic-boundary.md).
 
+Prose guides with runnable examples live in [`docs/`](docs/README.md): task-oriented usage for each primitive domain, written consumer-agnostically — examples import fl1nt packages directly and never assume an application, an engine, or a host module.
+
 ## Project shape
 
 - Single Go module: `github.com/v0lka/fl1nt` (this directory). Go `1.27.4` (see `go.mod`). The `go` directive in `go.mod` and the `go-version` pins in `.github/workflows/ci.yml` must stay in lockstep: CI builds with exactly this toolchain — bump both together whenever Go ships a security patch, or local and CI results drift apart.
