@@ -105,7 +105,23 @@ type ShellEffectDigest struct {
 	Targets    []string `json:"targets"`
 	Arbitrary  bool     `json:"arbitrary"`
 	Reversible bool     `json:"reversible"`
+	// Provenance lists recognized PowerShell NetEgress derivations for display
+	// only. Empty means unavailable, not modeled or confirmed. Flowsh v0.9.1
+	// does not emit these rule IDs. This field is not serialized into the
+	// judge digest.
+	Provenance []string `json:"-"`
 }
+
+const (
+	// ShellEgressProvenanceMethodName indicates a method-name match without
+	// a resolved receiver type.
+	ShellEgressProvenanceMethodName = "ps.net.egress.method-name"
+	// ShellEgressProvenanceModeled indicates modeled egress, possibly with an
+	// unresolved target. It does not imply that a transfer ran.
+	ShellEgressProvenanceModeled = "ps.net.egress.modeled"
+	// ShellEgressProvenanceOpaqueBody indicates a text marker in an opaque body.
+	ShellEgressProvenanceOpaqueBody = "ps.net.egress.opaque-body"
+)
 
 // ShellScoreDigest is the flowsh composite score with the embedded exfil
 // pairs stripped (they are surfaced separately as source/sink keys).
@@ -1086,20 +1102,25 @@ func shellIsSystemOrRawDevicePath(absPath string, lang api.Lang) bool {
 // criteria engine's session roots and resolution base) and stamped into the
 // digest.
 func newShellAnalysisDigest(ctx context.Context, workDir, command string, report *api.Report, criteria []ShellCriterion) ShellAnalysisDigest {
+	provenance := shellEgressProvenance(report)
 	effects := make([]ShellEffectDigest, 0, len(report.Effects))
 	for _, e := range report.Effects {
 		targets := e.Target.Targets()
 		if targets == nil {
 			targets = []string{}
 		}
-		effects = append(effects, ShellEffectDigest{
+		digest := ShellEffectDigest{
 			Kind:       string(e.Kind),
 			Mode:       string(e.Mode),
 			Certainty:  e.Certainty.String(),
 			Targets:    targets,
 			Arbitrary:  e.Target.IsTop(),
 			Reversible: e.Reversible,
-		})
+		}
+		if provenance != nil && e.Kind == engine.KindNetEgress {
+			digest.Provenance = append([]string(nil), provenance[e.Key()]...)
+		}
+		effects = append(effects, digest)
 	}
 	pairs := make([]ShellExfilPairDigest, 0, len(report.Score.ExfilPairs))
 	for _, p := range report.Score.ExfilPairs {

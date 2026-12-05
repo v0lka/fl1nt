@@ -178,4 +178,3 @@ Typical `event` values include:
 This list is illustrative, not exhaustive: the authoritative set of `event` strings is the `ExecutorDiagnostic` call sites in `agent/`.
 
 The `details` map carries structured, event-specific data (e.g. the tool name, the repeat count, the cache hash).
-

@@ -139,4 +139,3 @@ func (h *autoApproveHITL) OnToolCall(_ context.Context, name string, _ json.RawM
 ```
 
 Because `OnStepLimit` is inherited from `NoopHITLHandler` (which returns `StepLimitDeny`), this handler stops at the step budget without any extra code.
-
