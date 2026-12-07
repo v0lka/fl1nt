@@ -48,6 +48,12 @@ host config → proxy.Config
 - When `TLSCertDir` is set, the transport trusts the system pool **plus** every `.pem`/`.crt` file in that directory. Unreadable or non-PEM files are warned and skipped; a directory with no usable certificate leaves the system pool in force rather than failing the dial.
 - `MaskURL` renders a proxy URL safe for UI display (the password is replaced by `***`). A URL that cannot be inspected is never echoed: when parsing fails it returns the fixed `[redacted proxy URL]` placeholder, because the raw spelling and a `*url.Error` message both carry an embedded `user:password`. A parsed credential-less URL is returned unchanged.
 
+## WebFetch routing boundary
+
+`BuildTransport` still selects the configured proxy or a bypass; it does not change ordinary proxy behavior for other clients. On non-bypassed selections, `internal/proxyroute/route.go` lets WebFetch distinguish the unmodified SDK-configured selection from an environment or caller-defined selector that merely returns an equal URL.
+
+Only that configured route qualifies for WebFetch's loopback handling, and only for an IP loopback literal or case-insensitive `localhost`. Every new connection on that path checks the actual TCP dial address for loopback, including before TLS to an HTTPS proxy. The exception applies to the **proxy hop**, not the origin: WebFetch guards the origin of the initial request and each redirect. Plain HTTP to a vetted IP literal through an HTTP(S) proxy keeps conventional forwarding in a separate loopback-only pool. All other loopback requests use a request-scoped tunnel to a vetted literal, preserving the original URL and HTTP/TLS identity instead of rewriting the URL to the IP. Other proxy selections remain conventional: WebFetch checks the origin locally, but the operator must trust the proxy to enforce its own egress restrictions.
+
 ## Invariants
 
 - `BuildTransport` returns `(nil, nil)` for a disabled section or empty URL — nil transport means dial directly, never error.
@@ -70,3 +76,5 @@ No config file: the host maps its own proxy section onto `Config` and expands `$
 
 - [llmtls.md](llmtls.md) - the TLS pin resolvers consuming the `DialPolicy` that the host derives from `BypassMatcher`
 - [llmbudget.md](llmbudget.md) - the request budget layered on a proxy-aware transport
+- [WebFetch transport and SSRF boundary](tool-system/builtins.md#webfetch-transport-and-ssrf-boundary) - origin checks and the scope of loopback proxy handling
+- [ADR-017](../decisions/017-webfetch-pinned-loopback-proxy-tunnels.md) - preserving hostname origins through pinned loopback proxy tunnels

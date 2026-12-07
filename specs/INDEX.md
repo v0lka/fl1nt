@@ -20,6 +20,7 @@
 | Tool registry, execution pipeline, input validation             | [domains/tool-system/README.md](domains/tool-system/README.md), [contracts/tools.md](contracts/tools.md) |
 | Built-in tool catalog (filesystem, search, web, batch)          | [domains/tool-system/builtins.md](domains/tool-system/builtins.md) |
 | MCP servers, dynamic tools, gateway lifecycle                   | [domains/tool-system/mcp-gateway.md](domains/tool-system/mcp-gateway.md) |
+| WebFetch origin checks and configured loopback proxy tunnels | [domains/tool-system/builtins.md](domains/tool-system/builtins.md#webfetch-transport-and-ssrf-boundary), [decisions/017-webfetch-pinned-loopback-proxy-tunnels.md](decisions/017-webfetch-pinned-loopback-proxy-tunnels.md) |
 | Web search tool, provider backends                              | [domains/tool-system/websearch.md](domains/tool-system/websearch.md) |
 | Prompt builder, system-prompt composition                       | [domains/prompt-building.md](domains/prompt-building.md) |
 | Skill system, activation, resources                             | [domains/skills.md](domains/skills.md) |
@@ -49,16 +50,18 @@
 ```
 tools/mcp                  → llm, sysproc, tools, tools/builtins
 tools/builtins/websearch   → tools, tools/builtins
-tools/builtins             → agent, llm, pathutil, safeio, strutil, sysproc, tools
+tools/builtins             → agent, internal/proxyroute, llm, pathutil, safeio, strutil, sysproc, tools
 tools                      → llm, memory, pathutil, sysproc
 skills                     → tools, pathutil, safeio
 agent                      → llm, memory, tools
 memory                     → llm, prompt, security, strutil
 oneshot                    → llm
 llm                        → security, strutil
-proxy, appendcodec, agents → safeio
+proxy                      → internal/proxyroute, safeio
+appendcodec, agents        → safeio
 ignore                     → pathutil, safeio
 safeio                     → pathutil
+internal/proxyroute        → stdlib (configured-proxy-route provenance for WebFetch; leaf)
 pathutil, strutil, sysproc, prompt, security, llmbudget, llmtls,
 tools/judgeprompts         → stdlib (sysproc's Windows build adds the pinned
                              `golang.org/x/sys` shim) / parameters only (leaf
@@ -117,7 +120,8 @@ specs/
     ├── 012-per-request-provider-override.md  per-request provider pin on ChatRequest
     ├── 013-anthropic-prompt-caching-thinking-carriage.md  cache breakpoints, thinking round-trip, narrowed fail-safe
     ├── 015-tool-result-image-channel.md      tool result images: carriage, eviction, compaction flattening
-    └── 016-truncated-by-token-limit-signal.md  advisory truncation signal beside StopReason
+    ├── 016-truncated-by-token-limit-signal.md  advisory truncation signal beside StopReason
+    └── 017-webfetch-pinned-loopback-proxy-tunnels.md  pinned origin tunnels for SDK-configured loopback proxies
 ```
 
 ## Decisions
@@ -139,5 +143,6 @@ specs/
 | [013](decisions/013-anthropic-prompt-caching-thinking-carriage.md) | Anthropic prompt caching and thinking carriage | Three `cache_control` breakpoints on cache-armed requests, signed thinking blocks round-trip byte-for-byte, and the blanket thinking fail-safe narrows to the one shape the API rejects |
 | [015](decisions/015-tool-result-image-channel.md) | Tool result image channel | `ToolResult.Images` threads to `Step.Images` and the tool-role message's content blocks; eviction names the re-call recovery path, compaction flattens to `[image attached]` |
 | [016](decisions/016-truncated-by-token-limit-signal.md) | Truncated-by-token-limit signal | `ChatResponse.TruncatedByTokenLimit` is set from the raw wire signal before any `tool_use` stop-reason override, and stays strictly advisory |
+| [017](decisions/017-webfetch-pinned-loopback-proxy-tunnels.md) | WebFetch pinned loopback proxy tunnels | Permit only the SDK-configured loopback proxy hop; pin hostname tunnels to locally vetted addresses while preserving the original origin URL and TLS identity |
 
 Cross-repository decisions (the extraction program, the descend waves, the spec split, the cross-repository `go.work` cycle) are recorded in the consuming repositories' `specs/decisions/` and are never duplicated here. Numbering starts at `001` and covers fl1nt-internal decisions only. Number `014` is intentionally absent from this log: that decision is engine-side (loop completion at a step-budget boundary) and is not fl1nt-internal, so the slot is never filled here.

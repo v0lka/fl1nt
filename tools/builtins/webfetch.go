@@ -156,8 +156,8 @@ func NewWebFetchTool(limits WebFetchLimits) *WebFetchTool {
 // and an optional HTTP client. If client is nil, a default client with an
 // SSRF-safe transport is created. If client is provided and its Transport is
 // an *http.Transport, the transport is cloned and wrapped with SSRF-safe
-// dialing; otherwise the client is left as-is (e.g. custom RoundTripper or
-// nil transport using http.DefaultTransport).
+// dialing. A nil Transport uses the same wrapping when http.DefaultTransport
+// is an *http.Transport. Other RoundTrippers are trusted and left as-is.
 func NewWebFetchToolWithClient(limits WebFetchLimits, client *http.Client) *WebFetchTool {
 	// web_fetch always runs with a bounded request timeout: a non-positive
 	// Timeout (including the zero value) is replaced by the default. Without
@@ -210,13 +210,13 @@ func NewWebFetchToolWithClient(limits WebFetchLimits, client *http.Client) *WebF
 			// Wrap the caller's transport with SSRF-safe dialing. Clone preserves
 			// existing settings (proxy, TLS config, etc.) while adding the
 			// dial-time private-IP check.
-			client.Transport = newSSRFSafeTransport(transport)
+			client.Transport = guardWebFetchProxy(newSSRFSafeTransport(transport))
 		} else if client.Transport == nil {
 			// nil Transport means http.DefaultTransport will be used. Wrap it
 			// with SSRF-safe dialing so the protection applies even when the
 			// caller didn't set an explicit transport.
 			if defaultT, ok := http.DefaultTransport.(*http.Transport); ok {
-				client.Transport = newSSRFSafeTransport(defaultT)
+				client.Transport = guardWebFetchProxy(newSSRFSafeTransport(defaultT))
 			}
 		}
 	}
@@ -515,9 +515,10 @@ func retryableStatus(code int) bool {
 
 // retryableFetchError reports whether retrying a failed fetch attempt may
 // plausibly succeed. Deterministic failures (non-transient statuses, the body
-// limit, refused redirects and SSRF-blocked redirect targets) are not
-// retried; transport-level failures (DNS, connect, TLS, per-attempt timeout,
-// mid-body read errors) are. Caller-context cancellation is handled
+// limit, refused redirects, SSRF-blocked redirect targets, and proxied-route
+// refusals — private/invalid proxy destinations and CONNECT-hook vetoes) are
+// not retried; transport-level failures (DNS, connect, TLS, per-attempt
+// timeout, mid-body read errors) are. Caller-context cancellation is handled
 // separately by the retry loop via ctx.Err(), not here.
 func retryableFetchError(err error) bool {
 	if err == nil {
@@ -531,7 +532,10 @@ func retryableFetchError(err error) bool {
 	if errors.As(err, &limitErr) {
 		return false
 	}
-	if errors.Is(err, errTooManyRedirects) ||
+	if errors.Is(err, errFetchPrivateDestination) ||
+		errors.Is(err, errFetchInvalidProxyDestination) ||
+		errors.Is(err, errFetchProxyConnectHook) ||
+		errors.Is(err, errTooManyRedirects) ||
 		errors.Is(err, errRedirectPrivateRefused) ||
 		errors.Is(err, errRedirectSSRFCheckFailed) {
 		return false
@@ -649,6 +653,14 @@ func (t *WebFetchTool) fetchOnce(ctx context.Context, targetURL string, attempt 
 		c := *t.client // shallow copy: Transport and Jar are shared by pointer
 		c.Timeout = attemptTimeout(t.client.Timeout, attempt)
 		client = &c
+	}
+
+	// Client.Timeout alone does not attach its deadline to the request
+	// passed to CheckRedirect. Include redirect DNS checks in the attempt.
+	if client.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, client.Timeout)
+		defer cancel()
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, http.NoBody)

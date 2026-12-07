@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/v0lka/fl1nt/internal/proxyroute"
 	"github.com/v0lka/fl1nt/safeio"
 )
 
@@ -52,7 +53,7 @@ func BuildTransport(cfg Config, logger *slog.Logger) (*http.Transport, error) {
 		if bypass.Matches(req.URL.Hostname()) {
 			return nil, nil // direct connection
 		}
-		return proxyURL, nil
+		return proxyroute.Configured(req, *proxyURL), nil
 	}
 
 	tlsCfg, err := buildTLSConfig(cfg.TLSCertDir, logger)
