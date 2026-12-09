@@ -124,7 +124,7 @@ func NewAnthropicProvider(cfg AnthropicProviderConfig) (*AnthropicProvider, erro
 		transportBase = &tokenSourceRoundTripper{
 			ts:           cfg.TokenSource,
 			next:         transportBase,
-			staticHeader: "x-api-key",
+			staticHeader: AnthropicCredentialHeader,
 		}
 	}
 	httpClient.Transport = &capturingTransport{base: transportBase}

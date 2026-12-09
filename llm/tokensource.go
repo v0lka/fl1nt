@@ -58,10 +58,19 @@ type TokenSource interface {
 	Token(ctx context.Context) (BearerToken, error)
 }
 
+// AnthropicCredentialHeader is the static credential header the go-anthropic
+// SDK sends for a non-empty static API key. Hosts that refresh an Anthropic
+// credential through BearerToken.ExtraHeaders must name this same header: it
+// is the one applyBearerToken clears when a resolved access token replaces
+// the static credential, so a refresh riding a drifted name would leave the
+// stale static key riding alongside the new one.
+const AnthropicCredentialHeader = "x-api-key"
+
 // applyBearerToken stamps a resolved BearerToken onto an outgoing request.
 // A non-empty access token overrides the Authorization header and clears
 // staticHeader — the credential header the underlying SDK would otherwise
-// send ("x-api-key" for the Anthropic SDK; "" when there is none to clear) —
+// send (AnthropicCredentialHeader for the Anthropic SDK; "" when there is
+// none to clear) —
 // so a dynamic credential never rides alongside a stale static key. Each
 // ExtraHeaders entry is set; an empty value removes that header. An empty
 // access token leaves the request's existing credentials untouched.
