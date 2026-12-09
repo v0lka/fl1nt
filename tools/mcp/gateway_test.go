@@ -1243,6 +1243,11 @@ func TestGateway_Reconfigure_FailedServerClearedOnRecovery(t *testing.T) {
 		})
 	live := httptest.NewServer(mcpserver.NewStreamableHTTPServer(mcpServer))
 	defer live.Close()
+	// Stop the gateway BEFORE live.Close() runs (defers are LIFO): a
+	// modern-era connection carries a live subscriptions/listen stream (the
+	// notification-driven tool refresh), and closing the httptest server
+	// while that stream still holds an active connection would block forever.
+	defer func() { _ = gateway.Stop() }()
 
 	err = gateway.Reconfigure(ctx, GatewayConfig{
 		Servers: map[string]ServerEntry{

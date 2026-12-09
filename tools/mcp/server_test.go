@@ -594,6 +594,17 @@ const (
 	// timeout fired. Discovery must keep its raw paging ids inside the i32
 	// range, where truncation is the identity.
 	stdioHelperI32ID = "i32id"
+	// stdioHelperListChanged models a legacy-era (2025-11-25) stdio server
+	// whose tool list changes after discovery: the FIRST tools/list is
+	// answered with a single tool followed immediately by a
+	// notifications/tools/list_changed on stdout — the legacy-era delivery
+	// path (transport notifications, no opt-in) — and every later tools/list
+	// is answered with the expanded set. A subscriptions/listen request,
+	// which a legacy-era client must never send, is answered like any other
+	// method and additionally flips the helper into serving an
+	// "unexpected_listen" tool, so the test can fail on the observable
+	// effect instead of a log line.
+	stdioHelperListChanged = "listchanged"
 )
 
 // rawSchemaToolListJSON is the tools/list result served by the rawschema
@@ -605,6 +616,20 @@ const rawSchemaToolListJSON = `{"tools":[{"name":"raw_tool","description":"uses 
 // stdioHelperPidFileEnv names the file the tree helper writes its grandchild's
 // pid to, so the test can assert the grandchild dies with the process group.
 const stdioHelperPidFileEnv = "FL1NT_MCP_STDIO_HELPER_PIDFILE"
+
+// legacyListChangedTools is the tool set the listchanged helper serves:
+// the first tools/list (discovery) sees the initial set, every later one the
+// expanded set.
+var (
+	legacyListChangedInitialTools = []any{map[string]any{
+		"name":        "echo",
+		"description": "the initial tool",
+	}}
+	legacyListChangedExpandedTools = []any{
+		map[string]any{"name": "echo", "description": "the initial tool"},
+		map[string]any{"name": "upper", "description": "the tool added after discovery"},
+	}
+)
 
 // TestMain lets the same test binary act as a scripted stdio MCP server when it
 // is re-executed with stdioHelperEnvVar set.
@@ -711,6 +736,11 @@ func runStdioHelper(mode string) {
 	if mode == stdioHelperExitNonZero {
 		teardownExitCode = 3
 	}
+	// listchanged state: how many tools/list requests the helper has served,
+	// and whether the client ever sent subscriptions/listen (the sentinel a
+	// legacy-era client must never trip).
+	listsServed := 0
+	listenRequested := false
 	for {
 		var req struct {
 			ID     json.RawMessage `json:"id"`
@@ -736,14 +766,33 @@ func runStdioHelper(mode string) {
 
 		switch req.Method {
 		case "initialize":
+			// The listchanged helper speaks the initialize-era revision: a
+			// hand-rolled JSON-RPC server with no server/discover and no
+			// subscriptions surface, which is exactly the legacy-era shape
+			// its test exercises. Every other mode keeps the modern
+			// revision.
+			protocolVersion := mcp.LATEST_PROTOCOL_VERSION
+			if mode == stdioHelperListChanged {
+				protocolVersion = "2025-11-25"
+			}
 			writeHelperResult(enc, req.ID, map[string]any{
-				"protocolVersion": mcp.LATEST_PROTOCOL_VERSION,
+				"protocolVersion": protocolVersion,
 				"capabilities":    map[string]any{},
 				"serverInfo": map[string]any{
 					"name":    "stdio-helper",
 					"version": "1.0.0",
 				},
 			})
+		case "subscriptions/listen":
+			// A modern-era client opts its tool refresh in with this method.
+			// The helper models the server that establishes no subscriptions
+			// and closes the stream immediately (the empty-ack shape of
+			// SEP-2575), so the client's Listen returns cleanly instead of
+			// logging a stream failure. The listchanged mode additionally
+			// flips its sentinel, because a legacy-era connection must never
+			// send this method at all.
+			listenRequested = true
+			writeHelperResult(enc, req.ID, map[string]any{})
 		case "tools/list":
 			if mode == stdioHelperRawSchema {
 				// Serve the unmodelled-keyword schema verbatim (finding 51).
@@ -765,6 +814,28 @@ func runStdioHelper(mode string) {
 							"description": "served despite i32 id truncation",
 						}},
 					})
+				break
+			}
+			if mode == stdioHelperListChanged {
+				// First list: the initial tool set, immediately followed by
+				// the change notification on stdout (the legacy-era delivery
+				// path). Later lists: the expanded set — plus the sentinel
+				// tool when a subscriptions/listen request ever arrived.
+				listsServed++
+				if listenRequested {
+					writeHelperResult(enc, req.ID, map[string]any{"tools": append(append([]any{}, legacyListChangedExpandedTools...),
+						map[string]any{
+							"name":        "unexpected_listen",
+							"description": "a legacy-era client sent subscriptions/listen",
+						})})
+					break
+				}
+				if listsServed == 1 {
+					writeHelperResult(enc, req.ID, map[string]any{"tools": legacyListChangedInitialTools})
+					writeHelperNotification(enc, "notifications/tools/list_changed")
+					break
+				}
+				writeHelperResult(enc, req.ID, map[string]any{"tools": legacyListChangedExpandedTools})
 				break
 			}
 			writeHelperResult(enc, req.ID, map[string]any{"tools": []any{}})
@@ -832,6 +903,16 @@ func writeHelperError(enc *json.Encoder, id json.RawMessage, code int, message s
 		"jsonrpc": "2.0",
 		"id":      id,
 		"error":   map[string]any{"code": code, "message": message},
+	})
+}
+
+// writeHelperNotification writes a server-to-client notification (no id) on
+// the stdio wire — the legacy-era delivery path the listchanged helper uses
+// to emit notifications/tools/list_changed.
+func writeHelperNotification(enc *json.Encoder, method string) {
+	_ = enc.Encode(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
 	})
 }
 

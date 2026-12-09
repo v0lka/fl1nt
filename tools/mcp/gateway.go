@@ -170,6 +170,15 @@ func (g *Gateway) RegisterTools(registry *sdktools.ToolRegistry) error {
 	sanitizer := g.schemaSanitizer
 
 	for name, server := range g.servers {
+		// Wiring the refresh hook here (in addition to registering the
+		// current tools) is what makes a notification-driven refresh land in
+		// THIS registry: Start receives no registry, so the hook cannot be
+		// installed before Connect — but a refresh that fires between Start
+		// and this call only updates the Server-internal snapshot, which the
+		// registration loop above then picks up, so nothing is lost either
+		// way. From here on the hook re-registers the fresh tool set on
+		// every list change.
+		server.setToolsChangedListener(g.toolsChangedApplier(name, server, registry, sanitizer))
 		for _, toolInfo := range server.Tools() {
 			mcpTool := NewTool(server, toolInfo, sanitizer)
 			if err := registry.RegisterWithSourceCategory(mcpTool, name, sdktools.SourceCategoryMCP); err != nil {
@@ -184,6 +193,33 @@ func (g *Gateway) RegisterTools(registry *sdktools.ToolRegistry) error {
 	}
 
 	return nil
+}
+
+// toolsChangedApplier builds the listener a server's tool refresh invokes
+// whenever a notification-driven re-list produced a different tool set. The
+// registry diff is a full source swap — UnregisterBySource followed by
+// registering the fresh snapshot through RegisterWithSourceCategory, the same
+// primitives a reconnect uses — which keeps the registered set always
+// exactly the server's current list: added tools appear, removed tools
+// disappear, and unchanged tools are re-registered with their fresh (possibly
+// edited) schemas. The swap runs only on a real change (the Server skips the
+// hook for an identical list), so policy overrides the host set on unchanged
+// tools survive the steady state. The closure captures the registry and
+// sanitizer in force at wiring time (RegisterTools / Reconfigure, both under
+// g.mu) — never the gateway lock, because the hook runs on the server's
+// refresh goroutine while Reconfigure holds g.mu through Close's join of that
+// same goroutine; taking g.mu here would deadlock the close.
+func (g *Gateway) toolsChangedApplier(name string, server *Server, registry *sdktools.ToolRegistry, sanitizer SchemaSanitizer) func([]ToolInfo) {
+	return func(tools []ToolInfo) {
+		registry.UnregisterBySource(name)
+		for _, toolInfo := range tools {
+			mcpTool := NewTool(server, toolInfo, sanitizer)
+			if err := registry.RegisterWithSourceCategory(mcpTool, name, sdktools.SourceCategoryMCP); err != nil {
+				g.log().Warn("MCP tool registration rejected", "server", name, "tool", mcpTool.Name(), "error", err)
+			}
+		}
+		g.log().Debug("MCP server tool list refreshed", "server", name, "count", len(tools))
+	}
 }
 
 // Stop gracefully shuts down all MCP server connections.
@@ -248,13 +284,20 @@ func (g *Gateway) Reconfigure(ctx context.Context, newConfig GatewayConfig,
 
 		server := g.servers[name]
 
-		// Unregister tools from this server
-		registry.UnregisterBySource(name)
-
-		// Disconnect server
+		// Close FIRST, unregister SECOND — the order is load-bearing since
+		// the tool refresh exists: Close joins the server's refresh goroutine
+		// (cancelling its context and waiting out any in-flight re-list), so
+		// by the time it returns the goroutine can no longer run its
+		// re-registration hook. Unregistering before the close would leave a
+		// window in which a refresh completing concurrently re-registers the
+		// server's tools AFTER the unregister — leaving live registry entries
+		// for a server that is being removed.
 		if err := server.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("server %s: disconnect: %w", name, err))
 		}
+
+		// Unregister tools from this server
+		registry.UnregisterBySource(name)
 
 		delete(g.servers, name)
 		delete(g.expandedConfigs, name)
@@ -289,23 +332,39 @@ func (g *Gateway) Reconfigure(ctx context.Context, newConfig GatewayConfig,
 		// NEW default (applied above) so servers relying on an empty WorkDir
 		// are compared and reconnected against it, not the stale one.
 		newCfg := serverConfigFromEntry(entry, g.defaultWorkDirForLocked(entry.WorkDir), newConfig.HTTPClient, expandEnv)
+		// The elicitation seam is gateway-level (same as in StartGateway):
+		// every server — added or unchanged — resolves against the host
+		// handler in force at this reconfigure.
+		newCfg.ElicitationFunc = newConfig.ElicitationFunc
+		newCfg.ElicitationMaxRoundTrips = newConfig.ElicitationMaxRoundTrips
 
 		if currentNames[name] {
 			// Server exists - check if config changed
 			if !g.configChanged(name, newCfg) {
+				// Unchanged, keep alive — but re-target the tool refresh hook
+				// at THIS call's registry: the hook captured the registry of
+				// the wiring call (RegisterTools or a previous Reconfigure),
+				// and a host that swaps registry instances between
+				// reconfigures must not have live refreshes land in a stale
+				// one. The same server object stays connected.
+				g.servers[name].setToolsChangedListener(
+					g.toolsChangedApplier(name, g.servers[name], registry, g.schemaSanitizer))
 				continue // Unchanged, keep alive
 			}
 
 			// Config changed - disconnect old, reconnect new
 			oldServer := g.servers[name]
 
-			// Unregister old tools
-			registry.UnregisterBySource(name)
-
-			// Disconnect old server
+			// Close FIRST, unregister SECOND — the same load-bearing order
+			// as the removal pass above: the close joins the old connection's
+			// refresh goroutine, guaranteeing its re-registration hook can no
+			// longer run when the unregistration below wipes the old tools.
 			if err := oldServer.Close(); err != nil {
 				errs = append(errs, fmt.Errorf("server %s: disconnect: %w", name, err))
 			}
+
+			// Unregister old tools
+			registry.UnregisterBySource(name)
 
 			// Drop the stale entries immediately so a failed reconnect leaves
 			// the gateway in a clean state (no dead server, no stale config).
@@ -324,6 +383,14 @@ func (g *Gateway) Reconfigure(ctx context.Context, newConfig GatewayConfig,
 		// Connect new server
 		server := newServer(name)
 		server.logger = g.logger
+		// Wire the refresh hook BEFORE Connect: Connect arms the
+		// notification-driven refresh (startToolRefreshLocked) the moment the
+		// connection is live, so the hook must already be in place for the
+		// first notification to re-register into this call's registry. A
+		// refresh that fires before this loop registers the tool set applies
+		// the same full source swap, and the registration below overwrites
+		// by name — the two paths converge on the same final state.
+		server.setToolsChangedListener(g.toolsChangedApplier(name, server, registry, g.schemaSanitizer))
 		if err := server.Connect(ctx, newCfg); err != nil {
 			errs = append(errs, fmt.Errorf("server %s: connect: %w", name, err))
 			g.recordFailureLocked(name, newCfg.Transport, err)
@@ -402,6 +469,34 @@ func (g *Gateway) configChanged(name string, newCfg ServerConfig) bool {
 	oldHandshake, oldCall := resolveTimeoutBounds(oldCfg)
 	newHandshake, newCall := resolveTimeoutBounds(newCfg)
 	if oldHandshake != newHandshake || oldCall != newCall {
+		return true
+	}
+
+	// The elicitation seam flips the tools/call wire path on modern-era
+	// connections (client path ⇄ raw MRTR path), so a nil ⇄ non-nil flip or
+	// an effective budget change re-applies on reconnect. Function values are
+	// not comparable in Go, so the presence check is the identity proxy: a
+	// swap between two non-nil handlers is deliberately NOT reconnect-worthy
+	// (the raw path reads the captured func per call, and both handlers route
+	// identically at this layer). The comparison uses the RESOLVED budget
+	// (resolveElicitationMaxRoundTrips) — the same normalization
+	// Server.Connect applies — so an edit that leaves the effective budget
+	// unchanged does not churn the connection. TasksEnabled rides the same
+	// rule: it gates the raw path on its own.
+	if (oldCfg.ElicitationFunc == nil) != (newCfg.ElicitationFunc == nil) ||
+		resolveElicitationMaxRoundTrips(oldCfg.ElicitationMaxRoundTrips) != resolveElicitationMaxRoundTrips(newCfg.ElicitationMaxRoundTrips) ||
+		oldCfg.TasksEnabled != newCfg.TasksEnabled {
+		return true
+	}
+
+	// The task budget (SEP-2663) bounds the whole polling loop of one call
+	// on the raw path, so an effective change re-applies on reconnect. Like
+	// the timeout bounds above, the comparison uses the RESOLVED budget
+	// (resolveTaskTimeout) — the same normalization Server.Connect applies —
+	// so an edit that leaves the effective budget unchanged (e.g.
+	// normalizing a non-positive sentinel to the default) does not churn the
+	// connection.
+	if resolveTaskTimeout(oldCfg.TaskTimeout) != resolveTaskTimeout(newCfg.TaskTimeout) {
 		return true
 	}
 
@@ -613,6 +708,23 @@ type GatewayConfig struct {
 	// Use this to strip source-specific parameters that should not be visible
 	// to the LLM. Nil means no sanitization.
 	SchemaSanitizer SchemaSanitizer
+	// ElicitationFunc is the host seam for form-mode elicitation (SEP-2322
+	// multi round-trip). StartGateway and Reconfigure copy it into every
+	// server's ServerConfig, so a modern-era server routes tools/call through
+	// the raw MRTR path and fulfils input_required results through this
+	// function. Nil keeps the mcp-go client path: an input_required result
+	// fails with the clean "no elicitation handler configured" error. The
+	// types are fl1nt-native (ElicitationQuestion/ElicitationAnswer) — the
+	// mcp-go wire types never cross this boundary. A nil ⇄ non-nil flip is
+	// reconnect-worthy (see configChanged); a swap between two non-nil
+	// handlers is not (function values are not comparable) — rebind handlers
+	// by toggling through nil or reconnect explicitly.
+	ElicitationFunc ElicitationFunc
+	// ElicitationMaxRoundTrips bounds the elicitation round-trips one
+	// tools/call may take on the raw path. Zero or negative selects 3; values
+	// above 10 clamp to 10. Copied into every server's ServerConfig like
+	// ElicitationFunc.
+	ElicitationMaxRoundTrips int
 }
 
 // ServerEntry describes how to launch a single MCP server.
@@ -647,16 +759,40 @@ type ServerEntry struct {
 	// long-running calls unbounded on the default configuration. Raise this (or
 	// Timeout) for such a server; there is no way to disable the bound.
 	CallTimeout time.Duration
+	// TasksEnabled activates the raw tools/call wire path for this server's
+	// modern-era connections even when the gateway configures no elicitation
+	// seam: the task result type needs the raw path's resultType inspection,
+	// and with the gate on, a task result is driven to its terminal state by
+	// the task polling loop (SEP-2663 — see tasks.go). Legacy-era
+	// connections keep the client path either way. Forwarded by
+	// serverConfigFromEntry into ServerConfig.TasksEnabled.
+	TasksEnabled bool
+	// TaskTimeout bounds the OVERALL lifetime of one SEP-2663 task a
+	// tools/call on this server materializes — the polling loop, its
+	// interval waits and every tasks/get / tasks/update / tasks/cancel leg
+	// together (the elicitation wait between them excluded: the human wait
+	// is the host's own deadline). Unlike CallTimeout it does NOT inherit
+	// Timeout — a task legitimately outlives a handshake bound — so unset
+	// (zero or negative) selects the mcp package default (defaultMCPTimeout,
+	// 60s); a host that expects long-running tasks raises this knob.
+	// Forwarded by serverConfigFromEntry into ServerConfig.TaskTimeout;
+	// diffed in its resolved form (resolveTaskTimeout) by configChanged.
+	TaskTimeout time.Duration
 }
 
 // serverConfigFromEntry builds the runtime ServerConfig for a ServerEntry:
 // ${VAR} references in env values, URL, and header values are expanded, and
-// the entry's ToolGroupOverride, Timeout, and CallTimeout are forwarded so the
-// gateway-level configuration path can express the per-server group override
-// and timeout bounds — not only direct mcp.Server construction. workDir is
-// passed in already resolved: StartGateway resolves the default at connect
-// time (Gateway.Start), while Reconfigure resolves it eagerly so the expanded
-// config stored for diffing matches what actually connects.
+// the entry's ToolGroupOverride, Timeout, CallTimeout, TasksEnabled, and
+// TaskTimeout are forwarded so the gateway-level configuration path can
+// express the per-server group override, the timeout bounds, the raw-path
+// task activation, and the task budget — not only direct mcp.Server
+// construction. workDir is passed in already resolved:
+// StartGateway resolves the default at connect time (Gateway.Start), while
+// Reconfigure resolves it eagerly so the expanded config stored for diffing
+// matches what actually connects. The gateway-level elicitation seam
+// (GatewayConfig.ElicitationFunc / ElicitationMaxRoundTrips) is NOT forwarded
+// here — the callers copy it into every built config so the seam is applied
+// uniformly (including to entries the loop never revisits).
 func serverConfigFromEntry(entry ServerEntry, workDir string, httpClient *http.Client, expandEnv func(string) string) ServerConfig {
 	env := make(map[string]string, len(entry.Env))
 	for ek, ev := range entry.Env {
@@ -681,6 +817,8 @@ func serverConfigFromEntry(entry ServerEntry, workDir string, httpClient *http.C
 		ToolGroupOverride: entry.ToolGroupOverride,
 		Timeout:           entry.Timeout,
 		CallTimeout:       entry.CallTimeout,
+		TasksEnabled:      entry.TasksEnabled,
+		TaskTimeout:       entry.TaskTimeout,
 	}
 }
 
@@ -694,7 +832,13 @@ func StartGateway(ctx context.Context, cfg GatewayConfig, registry *sdktools.Too
 
 	mcpConfigs := make(map[string]ServerConfig, len(cfg.Servers))
 	for name, entry := range cfg.Servers {
-		mcpConfigs[name] = serverConfigFromEntry(entry, entry.WorkDir, cfg.HTTPClient, expandEnv)
+		serverCfg := serverConfigFromEntry(entry, entry.WorkDir, cfg.HTTPClient, expandEnv)
+		// The elicitation seam is gateway-level: every server gets the same
+		// host handler and budget, so an input_required result from any
+		// modern-era server can round-trip through the host.
+		serverCfg.ElicitationFunc = cfg.ElicitationFunc
+		serverCfg.ElicitationMaxRoundTrips = cfg.ElicitationMaxRoundTrips
+		mcpConfigs[name] = serverCfg
 	}
 
 	gateway := newGateway()

@@ -4,6 +4,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,6 +51,17 @@ const defaultMCPTimeout = 60 * time.Second
 // defaultMCPTimeout it is intentionally fixed SDK policy — the sensitivity is a
 // property of the advisory flag, not a per-server setting.
 const unhealthyTimeoutThreshold = 3
+
+// defaultToolRefreshDebounce is how long the notification-driven tool-list
+// refresh waits after the last notifications/tools/list_changed before it
+// re-lists, coalescing a burst of change notifications (a server commonly
+// emits one per add/remove during startup or a bulk edit) into a single
+// tools/list. Fixed SDK policy like the other package constants: a server that
+// genuinely changes its tools faster than the window coalesces is doing bulk
+// edits, which is exactly the case the debounce exists to absorb. The test
+// hook (Server.refreshDebounce) exists so tests can shrink the window; the
+// virtual-time debounce tests run against runDebouncedRefresh directly.
+const defaultToolRefreshDebounce = 500 * time.Millisecond
 
 // ServerConfig defines how to launch an MCP server.
 // This is a local copy to avoid importing backend/config.
@@ -99,6 +112,44 @@ type ServerConfig struct {
 	// for a server whose tools legitimately run longer; there is no way to
 	// disable the per-call bound.
 	CallTimeout time.Duration
+	// TaskTimeout bounds the OVERALL lifetime of one SEP-2663 task a
+	// tools/call on this server materializes — the polling loop, its
+	// interval waits and every tasks/get / tasks/update / tasks/cancel leg
+	// together (the elicitation wait between them excluded: the human wait
+	// is the host's own deadline to bind, the same trust model as the MRTR
+	// path). Unlike CallTimeout it does NOT inherit Timeout — a task
+	// legitimately outlives a handshake bound — so unset (zero or negative)
+	// selects defaultMCPTimeout (60s), and a host that expects long tasks
+	// raises this knob. Forwarded from ServerEntry.TaskTimeout by the
+	// gateway; resolved by resolveTaskTimeout.
+	TaskTimeout time.Duration
+
+	// ElicitationFunc is the host seam for form-mode elicitation (SEP-2322
+	// multi round-trip). When set, a modern-era connection routes tools/call
+	// through the raw path (callToolRaw): an input_required result is
+	// fulfilled by calling this function — with the CALLER's context, never
+	// the per-leg callTimeout deadline (the host binds its own human-in-the-
+	// loop budget) — and the call is retried with the answers attached. When
+	// nil (and TasksEnabled is false), tools/call keeps the mcp-go client
+	// path byte-for-byte and an input_required result fails with the clean
+	// "no elicitation handler configured" error. The gateway copies its own
+	// GatewayConfig.ElicitationFunc here for every server entry.
+	ElicitationFunc ElicitationFunc
+	// ElicitationMaxRoundTrips bounds how many elicitation round-trips one
+	// tools/call may take on the raw path (each round-trip = fulfil the
+	// server's questions, retry the call). Zero or negative selects 3; any
+	// value above 10 clamps to 10. The bound also covers load-shedding
+	// retries (an input_required result with no questions). Only read on the
+	// raw path.
+	ElicitationMaxRoundTrips int
+	// TasksEnabled activates the raw tools/call wire path on modern-era
+	// connections even when no ElicitationFunc is configured: the task
+	// result type needs the raw path's resultType inspection, and with the
+	// gate on, a task result (SEP-2663) is driven to its terminal state by
+	// the task polling loop (see tasks.go), while legacy-era connections
+	// keep the client path either way. Forwarded from
+	// ServerEntry.TasksEnabled by the gateway.
+	TasksEnabled bool
 }
 
 // Server represents a connection to an external MCP server process.
@@ -126,6 +177,31 @@ type Server struct {
 	// reconnect-worthy. Guarded by mu.
 	timeout     time.Duration
 	callTimeout time.Duration
+	// elicitationFunc is the host seam captured from ServerConfig at Connect
+	// (nil = no seam): when set — or when tasksEnabled is set — a
+	// modern-era connection routes tools/call through the raw MRTR path
+	// (callToolRaw). Guarded by mu (written by Connect, read by CallTool).
+	elicitationFunc ElicitationFunc
+	// elicitationMaxRoundTrips is the resolved elicitation round-trip budget
+	// for the raw path (see resolveElicitationMaxRoundTrips — never zero or
+	// above the ceiling). Captured at Connect like the timeout bounds, so a
+	// changed budget takes effect on the next Connect. Guarded by mu.
+	elicitationMaxRoundTrips int
+	// tasksEnabled mirrors ServerConfig.TasksEnabled: it activates the raw
+	// tools/call path on modern-era connections independently of the
+	// elicitation seam (the task result type needs the raw path's
+	// resultType inspection). Guarded by mu.
+	tasksEnabled bool
+	// taskTimeout is the resolved overall task budget (see
+	// resolveTaskTimeout — never zero) captured from ServerConfig at
+	// Connect. It bounds one SEP-2663 task driven by runTask, optionally
+	// shortened by the task's TTL window. Guarded by mu.
+	taskTimeout time.Duration
+	// taskPollSleep is the poll-interval sleeper runTask waits through
+	// between tasks/get polls. Nil uses sleepTaskInterval; it exists as a
+	// test hook so the task-timing tests run on injected intervals instead
+	// of real sleeps. Guarded by mu.
+	taskPollSleep taskSleepFunc
 	// consecutiveTimeouts counts tools/call invocations that hit callTimeout
 	// back to back. Only a successful call resets it; a failure that is not a
 	// timeout (a transport/protocol error, or a caller cancellation) neither
@@ -152,6 +228,34 @@ type Server struct {
 	// defaultServerCloseGrace. Test hook — production code leaves it zero.
 	// Guarded by mu.
 	closeGrace time.Duration
+	// onToolsChanged is the host-facing refresh hook: invoked on the
+	// connection's tool-refresh goroutine with the fresh snapshot whenever a
+	// notification-driven re-list (see startToolRefreshLocked) produced a
+	// list that differs from the previous one. The gateway installs the
+	// registry-syncing implementation (see toolsChangedApplier); nil — the
+	// default for a Server constructed directly — leaves the Server-internal
+	// snapshot as the only effect of a refresh. The hook must not take any
+	// gateway lock (see Close's join contract). Guarded by mu.
+	onToolsChanged func([]ToolInfo)
+	// refreshDebounce bounds how long the tool-refresh goroutine waits after
+	// the last tools/list_changed notification before re-listing, coalescing
+	// a burst of notifications into one tools/list. Zero means
+	// defaultToolRefreshDebounce. Test hook — production code leaves it zero.
+	// The value is re-read at each debounce arm, so a test (or a future knob)
+	// can shrink it on a live connection. Guarded by mu.
+	refreshDebounce time.Duration
+	// refreshCancel cancels the current connection's tool-refresh goroutine
+	// (set by startToolRefreshLocked together with refreshDone, cleared and
+	// invoked by Close phase 1, and invoked by a reconnecting Connect to kill
+	// a previous connection's refresher). Guarded by mu.
+	refreshCancel context.CancelFunc
+	// refreshDone is closed by the tool-refresh goroutine when it has fully
+	// exited (Listen stream stopped, any in-flight re-list aborted, any hook
+	// call returned). Close joins it — bounded — before closing the
+	// transport, so a refresh can neither write a stale tool list after the
+	// close nor re-register tools for a connection that is being torn down.
+	// Guarded by mu.
+	refreshDone chan struct{}
 	// inflight counts CallTool invocations that have captured a non-nil client
 	// and have not returned yet. Close drains it before closing the transport:
 	// the SSE transport's reader goroutine fetches a call's response channel
@@ -215,6 +319,15 @@ func (s *Server) Connect(ctx context.Context, cfg ServerConfig) error {
 	// single source of truth the gateway diffs against — see
 	// resolveTimeoutBounds for the one normalization both paths share.
 	s.timeout, s.callTimeout = resolveTimeoutBounds(cfg)
+	// Capture the elicitation seam and its budget with the same connect-time
+	// semantics: the raw tools/call path reads them per call (see
+	// callToolRaw), and the gateway diffs the same resolved values (see
+	// configChanged), so a flip re-applies on the next Connect.
+	s.elicitationFunc = cfg.ElicitationFunc
+	s.elicitationMaxRoundTrips = resolveElicitationMaxRoundTrips(cfg.ElicitationMaxRoundTrips)
+	s.tasksEnabled = cfg.TasksEnabled
+	s.taskTimeout = resolveTaskTimeout(cfg.TaskTimeout)
+	s.taskPollSleep = nil
 	s.consecutiveTimeouts = 0
 	s.unhealthy = false
 	// A new connection attempt starts a new negotiation: drop any revision a
@@ -223,6 +336,20 @@ func (s *Server) Connect(ctx context.Context, cfg ServerConfig) error {
 	// stdio failure path would otherwise clear it via closeClientLocked while
 	// the HTTP failure path kept it). Initialize replaces it on success.
 	s.protocolVersion = ""
+
+	// A reused Server object must not keep the previous connection's tool
+	// refresh goroutine running across the new attempt: Close is the
+	// supported way to retire a connection (it joins the goroutine), but a
+	// bare re-Connect without Close is still tolerated — the stale refresher
+	// is cancelled here, and its commits are rejected by the client identity
+	// check in refreshToolListOnce, so it can neither publish an old
+	// connection's tool list nor trip its host hook after the new connection
+	// takes over.
+	if s.refreshCancel != nil {
+		s.refreshCancel()
+		s.refreshCancel = nil
+		s.refreshDone = nil
+	}
 
 	// Determine transport type (default to stdio when unspecified)
 	transportType := cfg.Transport
@@ -262,6 +389,11 @@ func (s *Server) Connect(ctx context.Context, cfg ServerConfig) error {
 	s.client = client
 	s.transportType = transportType
 	s.lastError = ""
+	// The connection is live: arm the notification-driven tool-list refresh
+	// for it (see startToolRefreshLocked). Registering the notification sink
+	// while still holding the lock closes the window in which a legacy-era
+	// transport notification could arrive with no handler attached yet.
+	s.startToolRefreshLocked()
 	s.log().Debug("MCP server connected", "server", s.name, "transport", transportType)
 	return nil
 }
@@ -333,8 +465,8 @@ func resolveTimeoutBounds(cfg ServerConfig) (handshake, call time.Duration) {
 // errors.Is(err, context.DeadlineExceeded) holds for every TimeoutError.
 type TimeoutError struct {
 	Server  string        // MCP server name the operation ran against
-	Op      string        // operation: "initialize" | "list_tools" | "call_tool"
-	Tool    string        // tool name for Op == "call_tool"; empty otherwise
+	Op      string        // operation: "initialize" | "list_tools" | "call_tool" | "task" | "task_get" | "task_update" | "task_cancel"
+	Tool    string        // tool name for Op == "call_tool" and the task ops; empty otherwise
 	Timeout time.Duration // the bound that elapsed
 }
 
@@ -1107,16 +1239,27 @@ func decorateModernListTools(version string, params *mcp.PaginatedParams) (http.
 // are read without an additional lock, same as the CallTool path reads the
 // captured client.
 func (s *Server) listToolsRaw(ctx context.Context) ([]ToolInfo, error) {
-	tr := s.client.GetTransport()
+	return listToolsOnConnection(ctx, s.client, s.name, s.protocolVersion)
+}
+
+// listToolsOnConnection is the transport-level paging core shared by
+// DiscoverTools (through listToolsRaw, under the server lock) and the
+// notification-driven refresh (capturing the client and negotiated revision
+// and listing without holding the lock — see refreshToolListOnce). The wire
+// behavior is identical either way: one JSON-RPC request per page, schema
+// bytes preserved verbatim, and the era-appropriate decoration from
+// decorateModernListTools.
+func listToolsOnConnection(ctx context.Context, client *mcpclient.Client, serverName, version string) ([]ToolInfo, error) {
+	tr := client.GetTransport()
 	if tr == nil {
-		return nil, fmt.Errorf("mcp server %s: client has no transport", s.name)
+		return nil, fmt.Errorf("mcp server %s: client has no transport", serverName)
 	}
 
 	var tools []ToolInfo
 	cursor := mcp.Cursor("")
 	for {
 		params := mcp.PaginatedParams{Cursor: cursor}
-		header, err := decorateModernListTools(s.protocolVersion, &params)
+		header, err := decorateModernListTools(version, &params)
 		if err != nil {
 			return nil, err
 		}
@@ -1160,6 +1303,239 @@ func (s *Server) listToolsRaw(ctx context.Context) ([]ToolInfo, error) {
 	}
 }
 
+// setToolsChangedListener installs the hook invoked after a notification-
+// driven refresh produced a tool list that differs from the previous one (see
+// Server.onToolsChanged). The gateway is the sole installer: it captures the
+// registry the hook must re-register into, so the Server stays free of any
+// registry knowledge. Passing nil removes the hook.
+func (s *Server) setToolsChangedListener(fn func([]ToolInfo)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onToolsChanged = fn
+}
+
+// setRefreshDebounce overrides the refresh debounce window (see
+// Server.refreshDebounce). Test seam only — production code leaves the
+// default in place. The value is read at each debounce arm, so an override
+// takes effect on the next notification even on a live connection.
+func (s *Server) setRefreshDebounce(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshDebounce = d
+}
+
+// effectiveRefreshDebounceLocked resolves the effective debounce window:
+// the test override when positive, otherwise defaultToolRefreshDebounce.
+// Caller must hold s.mu.
+func (s *Server) effectiveRefreshDebounceLocked() time.Duration {
+	if s.refreshDebounce > 0 {
+		return s.refreshDebounce
+	}
+	return defaultToolRefreshDebounce
+}
+
+// currentRefreshDebounce snapshots the effective debounce window for the
+// refresh loop, which re-reads it at each arm so a live override (the test
+// seam) is honored without restarting the goroutine.
+func (s *Server) currentRefreshDebounce() time.Duration {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.effectiveRefreshDebounceLocked()
+}
+
+// startToolRefreshLocked arms the notification-driven tool-list refresh for
+// the connection Connect just established. Delivery follows SEP-2575: from
+// protocol revision 2026-07-28 every server-to-client notification is opt-in
+// through a subscriptions/listen stream, so a modern-era connection opens one
+// (tools/list_changed only) and would otherwise never hear about tool changes;
+// initialize-era connections receive their notifications on the transport's
+// own stream (stdio stdout, the SSE event stream) with no opt-in, so no
+// stream is opened there — the universal client notification sink covers
+// both eras. The sink is registered synchronously here, still under the lock,
+// so no notification can arrive before it is attached.
+//
+// One goroutine per connection: it is stopped by Close (and by a
+// reconnecting Connect), which cancels its context and joins its exit — see
+// Close for the ordering contract. Caller must hold s.mu (Connect holds it).
+func (s *Server) startToolRefreshLocked() {
+	refreshCtx, cancel := context.WithCancel(context.Background())
+	client := s.client
+	version := s.protocolVersion
+	signals := make(chan struct{}, 1)
+
+	// The universal sink: both eras deliver notifications to the client's
+	// registered handlers, and the filter is the single method check. The
+	// send is non-blocking with a one-slot buffer: a burst coalesces into one
+	// pending signal, and a notification that arrives while a refresh is
+	// running is buffered for the next debounce window instead of being lost.
+	client.OnNotification(func(n mcp.JSONRPCNotification) {
+		if n.Method != mcp.MethodNotificationToolsListChanged {
+			return
+		}
+		select {
+		case signals <- struct{}{}:
+		default:
+		}
+	})
+
+	s.refreshCancel = cancel
+	done := make(chan struct{})
+	s.refreshDone = done
+	go s.runToolRefresh(refreshCtx, client, version, signals, done)
+}
+
+// runToolRefresh is the per-connection refresh goroutine body: it opens the
+// modern-era subscriptions/listen stream (opt-in delivery, SEP-2575) and then
+// coalesces change notifications into debounced re-lists. A legacy-era
+// connection skips the stream — its notifications arrive on the transport's
+// own stream and a subscriptions/listen request would be a protocol error
+// there. Close cancels ctx and joins this goroutine's exit; the deferred
+// ordering stops the listen stream before the done channel closes, so a
+// joined exit guarantees the stream is gone too.
+func (s *Server) runToolRefresh(ctx context.Context, client *mcpclient.Client, version string, signals <-chan struct{}, done chan<- struct{}) {
+	defer close(done)
+	if mcp.IsModernProtocol(version) {
+		stop, err := client.ListenAsync(ctx, mcp.SubscriptionFilter{ToolsListChanged: true}, func(err error) {
+			s.log().Warn("MCP subscriptions/listen stream ended; live tool-list updates pause until the next reconnect",
+				"server", s.name, "error", err)
+		})
+		if err != nil {
+			// Non-fatal: the connection stays up with the tools it listed at
+			// discovery; only the live updates are missing.
+			s.log().Warn("MCP subscriptions/listen not established; live tool-list updates unavailable",
+				"server", s.name, "error", err)
+		} else {
+			defer stop()
+		}
+	}
+	runDebouncedRefresh(ctx, signals, s.currentRefreshDebounce, func() {
+		s.refreshToolListOnce(ctx, client, version)
+	})
+}
+
+// runDebouncedRefresh drives a trailing-edge debounce: each signal (re)arms
+// the timer, and the fire happens only after a quiet period of the requested
+// debounce window. The debounce is resolved through a function so a caller
+// can shrink or extend the window on a live loop; the value in force at each
+// (re)arm is the one that applies. Cancellation (Close) exits without
+// firing a pending refresh, and a signal that arrives while fire is running
+// is coalesced by the caller's one-slot signal channel into the next window
+// rather than lost. This is the pure concurrency core — it holds no lock and
+// touches no connection state, so its timing contract is tested directly
+// under virtual time (see tool_refresh_test.go).
+func runDebouncedRefresh(ctx context.Context, signals <-chan struct{}, debounce func() time.Duration, fire func()) {
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-signals:
+			if timer != nil {
+				timer.Stop()
+			}
+			timer = time.NewTimer(debounce())
+			timerC = timer.C
+		case <-timerC:
+			timer = nil
+			timerC = nil
+			fire()
+		}
+	}
+}
+
+// refreshToolListOnce re-runs the raw tools/list for a notification-driven
+// refresh and commits the result. The listing runs under the connection's
+// handshake bound — a refresh is discovery work, not a tool call, and a server
+// that hangs on tools/list must not wedge the refresh goroutine past the same
+// bound that bounded the initial discovery. A failed re-list is non-fatal by
+// invariant: the error is logged, the previously discovered tool list stays
+// in force, the connection stays up (the server likely emitted the
+// notification mid-edit), and the next notification retries. The commit is
+// identity-checked — a refresh whose connection was closed or replaced while
+// it listed is dropped — and the host hook runs only when the fresh list
+// actually differs, so an unchanged list never churns the registry.
+func (s *Server) refreshToolListOnce(ctx context.Context, client *mcpclient.Client, version string) {
+	s.mu.RLock()
+	timeout := s.timeout
+	s.mu.RUnlock()
+
+	listCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		listCtx, cancel = context.WithTimeoutCause(ctx, timeout,
+			&TimeoutError{Server: s.name, Op: "list_tools", Timeout: timeout})
+		defer cancel()
+	}
+
+	tools, err := listToolsOnConnection(listCtx, client, s.name, version)
+	if err != nil {
+		// A cancellation means Close (or a replacing Connect) retired this
+		// refresh — the abort is the intended exit, not a server failure.
+		if ctx.Err() == nil {
+			s.log().Warn("MCP tool-list refresh failed; keeping the current tool list",
+				"server", s.name, "error", err)
+		}
+		return
+	}
+
+	s.mu.Lock()
+	// Identity check: only the refresh belonging to the live connection may
+	// publish. A refresh whose connection was closed (client nil) or replaced
+	// (different client) mid-listing is dropped.
+	if s.client == nil || s.client != client {
+		s.mu.Unlock()
+		return
+	}
+	before := s.tools
+	s.tools = tools
+	hook := s.onToolsChanged
+	s.mu.Unlock()
+
+	if toolListsEqual(before, tools) {
+		return
+	}
+	s.log().Debug("MCP tool list changed after refresh", "server", s.name, "count", len(tools))
+	if hook != nil && ctx.Err() == nil {
+		hook(tools)
+	}
+}
+
+// toolListsEqual reports whether two tool snapshots describe the same tool
+// set: identical names with identical descriptions and byte-identical
+// schemas. Order is ignored — a server that re-orders its tools/list output
+// has not changed its tool set, and re-registering an identical set would
+// churn the registry (and reset any per-tool policy overrides the host set)
+// for nothing. The comparison feeds the refresh hook's skip decision only;
+// the tools themselves are never mutated here.
+func toolListsEqual(a, b []ToolInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	index := make(map[string]ToolInfo, len(a))
+	for _, t := range a {
+		index[t.Name] = t
+	}
+	for _, t := range b {
+		prev, ok := index[t.Name]
+		if !ok {
+			return false
+		}
+		if prev.Description != t.Description {
+			return false
+		}
+		if !bytes.Equal(prev.InputSchema, t.InputSchema) {
+			return false
+		}
+	}
+	return true
+}
+
 // Tools returns the list of discovered tools.
 func (s *Server) Tools() []ToolInfo {
 	s.mu.RLock()
@@ -1176,6 +1552,25 @@ func (s *Server) CallTool(ctx context.Context, name string, arguments map[string
 	s.mu.RLock()
 	client := s.client
 	callTimeout := s.callTimeout
+	elicitationFunc := s.elicitationFunc
+	maxRoundTrips := s.elicitationMaxRoundTrips
+	tasksEnabled := s.tasksEnabled
+	taskTimeout := s.taskTimeout
+	taskPollSleep := s.taskPollSleep
+	// The raw MRTR path is era-gated and seam-gated (ADR-019): only a
+	// modern-era connection (2026-07-28 stateless core) with an elicitation
+	// seam or task support routes tools/call through the raw wire loop; every
+	// other configuration keeps the mcp-go client path byte-for-byte,
+	// including the whole legacy era.
+	useRawPath := mcp.IsModernProtocol(s.protocolVersion) && (elicitationFunc != nil || tasksEnabled)
+	protocolVersion := s.protocolVersion
+	var schemaForHeaders json.RawMessage
+	if useRawPath {
+		// The x-mcp-header annotations live in the tool's input schema, which
+		// discovery preserves byte-for-byte; capture it for Mcp-Param-*
+		// mirroring before releasing the lock.
+		schemaForHeaders = s.toolSchemaForCallLocked(name)
+	}
 	if client != nil {
 		// Register the in-flight call while still holding the lock, so a
 		// concurrent Close cannot reach client.Close() while this call's
@@ -1193,6 +1588,12 @@ func (s *Server) CallTool(ctx context.Context, name string, arguments map[string
 		return nil, fmt.Errorf("mcp server %s is not connected", s.name)
 	}
 	defer s.inflight.Done()
+
+	if useRawPath {
+		return s.callToolRaw(ctx, client, protocolVersion, name, arguments,
+			callTimeout, elicitationFunc, maxRoundTrips, schemaForHeaders,
+			tasksEnabled, taskTimeout, taskPollSleep)
+	}
 
 	req := mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
@@ -1247,6 +1648,371 @@ func (s *Server) CallTool(ctx context.Context, name string, arguments map[string
 	return result, nil
 }
 
+// toolSchemaForCallLocked returns the discovered input schema of the named
+// tool, or nil when the tool is unknown to this server (not discovered, or a
+// call raced a re-discovery). The schema carries the x-mcp-header annotations
+// the modern-era Mcp-Param-* mirroring reads, preserved byte-for-byte by the
+// raw tools/list decode. Caller must hold s.mu (CallTool holds it as RLock).
+func (s *Server) toolSchemaForCallLocked(name string) json.RawMessage {
+	for i := range s.tools {
+		if s.tools[i].Name == name {
+			return s.tools[i].InputSchema
+		}
+	}
+	return nil
+}
+
+// decorateModernToolCall arms a raw tools/call request for the stateless
+// protocol core, mirroring decorateModernListTools: the negotiated revision
+// and an explicit client-capability declaration travel in params._meta (both
+// are required on every modern-era request), and mcp.StandardHeaders mirrors
+// the wire method into the Mcp-Method header (plus Mcp-Name, extracted from
+// the tool name in the encoded params). declareElicitation adds the
+// elicitation form capability to the _meta declaration — the capability the
+// server needs before it may answer input_required with elicitation
+// questions. Tool parameters annotated with x-mcp-header are mirrored into
+// Mcp-Param-* headers (GenerateParamHeaders) from the discovered schema, so
+// gateways can route on them; an unknown tool has no schema and nothing to
+// mirror. Unlike tools/list, this is only ever called on a modern-era
+// connection — the raw path is era-gated — so there is no legacy no-op arm.
+func decorateModernToolCall(version string, declareElicitation, declareTasks bool, schema json.RawMessage, params *mcp.CallToolParams) (http.Header, error) {
+	params.Meta = &mcp.Meta{}
+	params.Meta.SetProtocolVersion(version)
+	caps := mcp.ClientCapabilities{}
+	if declareElicitation {
+		caps.Elicitation = &mcp.ElicitationCapability{Form: &struct{}{}}
+	}
+	if declareTasks {
+		// The tasks extension (SEP-2663): declaring it per request is the
+		// single handshake point — the server MAY answer with a task handle
+		// only when the request carried the capability.
+		caps.Extensions = map[string]any{TasksExtensionID: map[string]any{}}
+	}
+	params.Meta.SetClientCapabilities(caps)
+
+	// The headers mirror the body as sent, so they are built from the final
+	// (decorated) params encoding.
+	encoded, err := json.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode tools/call params: %w", err)
+	}
+	standard := mcp.StandardHeaders(version, mcp.MethodToolsCall, encoded)
+	if len(standard) == 0 {
+		return nil, nil
+	}
+	header := make(http.Header, len(standard))
+	for name, value := range standard {
+		header.Set(name, value)
+	}
+	if len(schema) > 0 {
+		tool := &mcp.Tool{Name: params.Name, RawInputSchema: schema}
+		for name, value := range mcp.GenerateParamHeaders(tool, encoded) {
+			header.Set(name, value)
+		}
+	}
+	return header, nil
+}
+
+// callToolRaw drives the SEP-2322 multi round-trip loop for one tools/call on
+// a modern-era connection (ADR-019, manual mode), extended with the SEP-2663
+// tasks extension (see tasks.go). Each wire leg is its own transport-level
+// JSON-RPC request with a fresh request ID, the modern-era
+// _meta/Mcp-Method decoration (see decorateModernToolCall), and its OWN
+// per-leg callTimeout deadline — a slow first leg never eats the retry's
+// budget, and the elicitation wait between legs never eats either (the host
+// binds that budget itself). The loop terminates on the first result that
+// does not ask for more input: complete → the existing CallToolResult
+// mapping (including the timeout-streak reset), task → the task loop
+// (runTask) when TasksEnabled is on or a clean error when it is not (the
+// server must not send a task result to a client that did not declare the
+// extension), unknown result types → a clean error, and input_required →
+// fulfil the server's questions through the elicitation seam and retry with
+// the answers and the opaque requestState echoed back verbatim. An
+// input_required result with no questions is a load-shedding signal: the
+// call is retried immediately, still inside the round-trip budget. The
+// budget (maxRoundTrips, resolved 1..10 by resolveElicitationMaxRoundTrips)
+// bounds every retry alike.
+//
+// Only elicitation/create requests in form mode are fulfilled; sampling,
+// roots, and url-mode elicitations are refused with a clean error, and the
+// per-request caps (≤8 questions, message ≤8KiB, schema ≤64KiB) are enforced
+// before the host seam is ever called. A missing elicitation handler fails
+// with the same "no elicitation handler configured" attribution the mcp-go
+// client path produces. Failures that are not genuine per-leg timeouts
+// neither extend nor clear the back-to-back timeout streak — mirroring the
+// client path's rule — and only a completed call resets it.
+func (s *Server) callToolRaw(
+	ctx context.Context,
+	client *mcpclient.Client,
+	version string,
+	name string,
+	arguments map[string]any,
+	callTimeout time.Duration,
+	elicitationFunc ElicitationFunc,
+	maxRoundTrips int,
+	schemaForHeaders json.RawMessage,
+	tasksEnabled bool,
+	taskTimeout time.Duration,
+	sleepFn taskSleepFunc,
+) (*mcp.CallToolResult, error) {
+	tr := client.GetTransport()
+	if tr == nil {
+		return nil, fmt.Errorf("mcp server %s: client has no transport", s.name)
+	}
+
+	var responses mcp.InputResponses
+	requestState := ""
+	roundTrips := 0
+
+	for {
+		params := mcp.CallToolParams{
+			Name: name,
+			// The retry state is echoed back verbatim: responses from the
+			// last fulfilled round (kept across load-shedding retries — the
+			// request goes out unchanged apart from the state), and the
+			// server's opaque requestState. Both are omitempty, so the
+			// initial request carries neither.
+			Arguments:      arguments,
+			InputResponses: responses,
+			RequestState:   requestState,
+		}
+		header, err := decorateModernToolCall(version, elicitationFunc != nil, tasksEnabled, schemaForHeaders, &params)
+		if err != nil {
+			return nil, err
+		}
+
+		// Each wire leg carries its own bound, so a retry starts with a full
+		// callTimeout budget and the elicitation wait between legs is never
+		// charged to any leg. The *TimeoutError is attached as the deadline
+		// cause so timeoutErrorFor can tell OUR timer firing apart from the
+		// caller cancelling ctx.
+		legCtx, cancel := context.WithTimeoutCause(ctx, callTimeout,
+			&TimeoutError{Server: s.name, Op: "call_tool", Tool: name, Timeout: callTimeout})
+		response, sendErr := tr.SendRequest(legCtx, transport.JSONRPCRequest{
+			JSONRPC: mcp.JSONRPC_VERSION,
+			ID:      mcp.NewRequestId(mcpRawRequestIDBase + mcpRawRequestID.Add(1)),
+			Method:  string(mcp.MethodToolsCall),
+			Params:  params,
+			Header:  header,
+		})
+		cancel()
+		if sendErr != nil {
+			isTimeout, timeoutErr := timeoutErrorFor(ctx, legCtx,
+				&TimeoutError{Server: s.name, Op: "call_tool", Tool: name, Timeout: callTimeout})
+			if timeoutErr != nil {
+				// Count only genuine per-leg timeouts toward the back-to-back
+				// streak; a caller cancellation surfaces the parent error but
+				// is not the server's fault. This mirrors the client path's
+				// rule exactly (kept inline so that path stays untouched).
+				if isTimeout {
+					s.mu.Lock()
+					s.consecutiveTimeouts++
+					if s.consecutiveTimeouts >= unhealthyTimeoutThreshold {
+						s.unhealthy = true
+						s.lastError = fmt.Sprintf("%d consecutive tool-call timeouts (last timeout: %s)",
+							s.consecutiveTimeouts, s.callTimeout)
+					}
+					s.mu.Unlock()
+				}
+				return nil, timeoutErr
+			}
+			return nil, sendErr
+		}
+		if response.Error != nil {
+			return nil, response.Error.AsError()
+		}
+
+		// A task result (SEP-2663 CreateTaskResult) is FLAT: its task fields
+		// live at the top level of the result object with no content, so
+		// mcp.ParseCallToolResult would reject it ("content is missing")
+		// before the result-type switch below could ever see the
+		// discriminator — the envelope is probed directly instead.
+		var typeProbe struct {
+			ResultType string `json:"resultType"`
+		}
+		if err := json.Unmarshal(response.Result, &typeProbe); err == nil && typeProbe.ResultType == "task" {
+			if !tasksEnabled {
+				return nil, fmt.Errorf("mcp server %s: tool %s returned resultType %q without the client declaring the tasks extension capability (the server must not send task results to a client that did not opt in)",
+					s.name, name, "task")
+			}
+			var seed taskWireResult
+			if err := json.Unmarshal(response.Result, &seed); err != nil {
+				return nil, fmt.Errorf("mcp server %s: tool %s returned an unparseable task result: %w", s.name, name, err)
+			}
+			if seed.TaskID == "" {
+				return nil, fmt.Errorf("mcp server %s: tool %s returned a task result with no taskId", s.name, name)
+			}
+			return s.runTask(ctx, client, version, name, seed, callTimeout, taskTimeout,
+				elicitationFunc, maxRoundTrips, sleepFn)
+		}
+
+		result, err := mcp.ParseCallToolResult(&response.Result)
+		if err != nil {
+			return nil, fmt.Errorf("mcp server %s: failed to parse tools/call result for tool %s: %w", s.name, name, err)
+		}
+
+		if result.ResultType.IsComplete() {
+			// A clean return clears the back-to-back timeout streak and any
+			// unhealthy mark: a call that returns in time proves the server is
+			// responsive again, so the stale lastError from the timeout
+			// streak is dropped too.
+			s.mu.Lock()
+			s.consecutiveTimeouts = 0
+			s.unhealthy = false
+			s.lastError = ""
+			s.mu.Unlock()
+			return result, nil
+		}
+
+		if result.ResultType != mcp.ResultTypeInputRequired {
+			// Not complete, not input_required, and not a task result (the
+			// task discriminator was resolved before the content parse): an
+			// unknown future result type — a clean, attributable error
+			// rather than a silent drop.
+			return nil, fmt.Errorf("mcp server %s: tool %s returned resultType %q: not supported by this client",
+				s.name, name, result.ResultType)
+		}
+
+		// input_required: an empty request map is a load-shedding signal —
+		// retry immediately, echoing the state back; otherwise validate the
+		// questions (form-mode elicitation only, capped) before the budget
+		// check so a malformed or oversized ask is refused on its own merits.
+		if len(result.InputRequests) > 0 {
+			if err := validateElicitationRequests(s.name, name, result.InputRequests); err != nil {
+				return nil, err
+			}
+		}
+		if roundTrips >= maxRoundTrips {
+			return nil, fmt.Errorf("mcp server %s: tool %s exceeded the elicitation round-trip budget of %d",
+				s.name, name, maxRoundTrips)
+		}
+		roundTrips++
+
+		if len(result.InputRequests) > 0 {
+			if elicitationFunc == nil {
+				return nil, fmt.Errorf("mcp server %s: tool %s: %w", s.name, name, errNoElicitationHandler)
+			}
+			answers, err := fulfilElicitationRequests(ctx, elicitationFunc, s.name, name, result.InputRequests)
+			if err != nil {
+				return nil, err
+			}
+			responses = answers
+		}
+		// The retry echoes the server's requestState back verbatim —
+		// including on load-shedding retries, where the request otherwise
+		// goes out unchanged.
+		requestState = result.RequestState
+	}
+}
+
+// validateElicitationRequests enforces the raw-path input contract before the
+// host seam is called: only elicitation/create requests, form mode (the
+// default), at most maxElicitationRequests of them, each with a message and
+// schema under their byte caps and a schema present (a form without a schema
+// is malformed). Sampling and roots input requests are refused cleanly, as is
+// url-mode elicitation.
+func validateElicitationRequests(server, tool string, requests mcp.InputRequests) error {
+	if len(requests) > maxElicitationRequests {
+		return fmt.Errorf("mcp server %s: tool %s asked %d elicitation questions; the cap is %d",
+			server, tool, len(requests), maxElicitationRequests)
+	}
+	for id, request := range requests {
+		if request.Method != mcp.MethodElicitationCreate {
+			return fmt.Errorf("mcp server %s: tool %s asked for a %s input request; only form-mode elicitation is supported",
+				server, tool, request.Method)
+		}
+		if request.Elicitation == nil {
+			return fmt.Errorf("mcp server %s: tool %s: elicitation input request %q has no params",
+				server, tool, id)
+		}
+		params := *request.Elicitation
+		mode := params.Mode
+		if mode == "" {
+			mode = mcp.ElicitationModeForm
+		}
+		if mode != mcp.ElicitationModeForm {
+			return fmt.Errorf("mcp server %s: tool %s: elicitation mode %q is not supported; only form mode is",
+				server, tool, params.Mode)
+		}
+		if len(params.Message) > maxElicitationMessageBytes {
+			return fmt.Errorf("mcp server %s: tool %s: elicitation message for request %q exceeds %d bytes",
+				server, tool, id, maxElicitationMessageBytes)
+		}
+		if params.RequestedSchema == nil {
+			return fmt.Errorf("mcp server %s: tool %s: form elicitation request %q has no requestedSchema",
+				server, tool, id)
+		}
+		schema, err := json.Marshal(params.RequestedSchema)
+		if err != nil {
+			return fmt.Errorf("mcp server %s: tool %s: elicitation schema for request %q failed to encode: %w",
+				server, tool, id, err)
+		}
+		if len(schema) > maxElicitationSchemaBytes {
+			return fmt.Errorf("mcp server %s: tool %s: elicitation schema for request %q exceeds %d bytes",
+				server, tool, id, maxElicitationSchemaBytes)
+		}
+	}
+	return nil
+}
+
+// fulfilElicitationRequests answers the server's validated elicitation
+// questions through the host seam, in a deterministic id order, and returns
+// the wire-shaped input responses for the retry. The seam is called with the
+// CALLER's context — no per-leg deadline — because the human-in-the-loop wait
+// is the host's own budget to bind. A host answer with an unknown action, or
+// an accept without content, fails closed: the wire would carry an answer the
+// server cannot interpret.
+func fulfilElicitationRequests(
+	ctx context.Context,
+	elicitationFunc ElicitationFunc,
+	server, tool string,
+	requests mcp.InputRequests,
+) (mcp.InputResponses, error) {
+	ids := make([]string, 0, len(requests))
+	for id := range requests {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	responses := make(mcp.InputResponses, len(requests))
+	for _, id := range ids {
+		params := *requests[id].Elicitation
+		schema, err := json.Marshal(params.RequestedSchema)
+		if err != nil {
+			return nil, fmt.Errorf("mcp server %s: tool %s: elicitation schema for request %q failed to encode: %w",
+				server, tool, id, err)
+		}
+
+		answer, err := elicitationFunc(ctx, ElicitationQuestion{
+			Server:          server,
+			Message:         params.Message,
+			RequestedSchema: schema,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("mcp server %s: tool %s: elicitation request %q: %w", server, tool, id, err)
+		}
+
+		result := mcp.ElicitationResult{
+			ElicitationResponse: mcp.ElicitationResponse{Action: mcp.ElicitationResponseAction(answer.Action)},
+		}
+		switch answer.Action {
+		case ElicitationActionAccept:
+			if len(answer.Content) == 0 {
+				return nil, fmt.Errorf("mcp server %s: tool %s: elicitation answer for request %q is accept but carries no content",
+					server, tool, id)
+			}
+			result.Content = answer.Content
+		case ElicitationActionDecline, ElicitationActionCancel:
+			// No content: the user did not answer the question.
+		default:
+			return nil, fmt.Errorf("mcp server %s: tool %s: elicitation answer for request %q has invalid action %q",
+				server, tool, id, answer.Action)
+		}
+		responses[id] = mcp.NewElicitationInputResponse(result)
+	}
+	return responses, nil
+}
+
 // defaultServerCloseGrace bounds how long Close waits for a server to exit
 // voluntarily after its stdin is closed before the child is killed. Freshly
 // connected stdio servers exit in milliseconds; a server draining in-flight
@@ -1291,6 +2057,17 @@ func (s *Server) Close() error {
 	cmd := s.stdioCmd
 	grace := s.effectiveCloseGrace()
 	drainBound := s.callTimeout
+	// Cancel the tool refresh together with the detach: its next commit is
+	// rejected by the identity check anyway, but the cancellation is what
+	// aborts an in-flight re-list promptly (its listing context is a child
+	// of the refresh context) so the join below does not have to wait out
+	// the handshake bound.
+	refreshDone := s.refreshDone
+	if s.refreshCancel != nil {
+		s.refreshCancel()
+	}
+	s.refreshCancel = nil
+	s.refreshDone = nil
 	s.client = nil
 	s.stdioCmd = nil
 	s.tools = nil
@@ -1304,15 +2081,29 @@ func (s *Server) Close() error {
 	s.lastError = ""
 	s.mu.Unlock()
 
+	// Phase 1.5 (without the lock): join the refresh goroutine's exit. The
+	// join is what guarantees a refresh cannot publish a tool list or run
+	// its host hook after the close started (the identity check narrows the
+	// window; the join closes it), and that Reconfigure — which unregisters
+	// a server's tools after Close returns — never races a hook that would
+	// re-register them. The wait shares the drain bound: a refresh aborted
+	// by the cancellation above exits promptly (its listing and the listen
+	// stream are both context-bound), so the bound only ever fires for a
+	// refresh wedged inside a transport that ignores cancellation — the same
+	// residual risk the call drain below accepts.
+	if drainBound <= 0 {
+		drainBound = grace
+	}
+	if refreshDone != nil {
+		s.joinToolRefresh(refreshDone, drainBound)
+	}
+
 	// Phase 2 (without the lock): drain in-flight calls so the transport is
 	// closed with no response channel still registered. The wait is bounded by
 	// the calls' own per-call bound — each is wrapped in a call-context
 	// deadline — falling back to the close grace for a server whose bounds
 	// were never resolved. The lock must not be held while waiting: a drained
 	// call takes it to record its outcome.
-	if drainBound <= 0 {
-		drainBound = grace
-	}
 	s.drainInflight(drainBound)
 
 	err := closeClientBounded(client, cmd, grace)
@@ -1322,6 +2113,22 @@ func (s *Server) Close() error {
 	}
 	s.mu.Unlock()
 	return err
+}
+
+// joinToolRefresh waits for the refresh goroutine that owns done to exit,
+// bounded by bound. On the bound firing the close proceeds without the join:
+// the goroutine's commits are still rejected by the identity check, and the
+// residual risk (closing the transport under a listing that ignored its
+// cancelled context) is the same one drainInflight accepts for wedged calls.
+func (s *Server) joinToolRefresh(done <-chan struct{}, bound time.Duration) {
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+		s.log().Debug("MCP server close proceeding with the tool-list refresh still in flight",
+			"server", s.name, "waited", bound)
+	}
 }
 
 // drainInflight waits for in-flight CallTool invocations to return, bounded by

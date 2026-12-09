@@ -21,6 +21,8 @@
 | Built-in tool catalog (filesystem, search, web, batch)          | [domains/tool-system/builtins.md](domains/tool-system/builtins.md) |
 | MCP servers, dynamic tools, gateway lifecycle                   | [domains/tool-system/mcp-gateway.md](domains/tool-system/mcp-gateway.md) |
 | MCP protocol eras, the mcp-go pin (2026-07-28 stateless core, raw-request decoration) | [decisions/018-mcp-go-v1-protocol-2026-07-28.md](decisions/018-mcp-go-v1-protocol-2026-07-28.md), [domains/tool-system/mcp-gateway.md](domains/tool-system/mcp-gateway.md) |
+| MCP dynamic tool lists (notifications/tools/list_changed live refresh) | [decisions/020-dynamic-tool-list-refresh.md](decisions/020-dynamic-tool-list-refresh.md), [domains/tool-system/mcp-gateway.md](domains/tool-system/mcp-gateway.md) |
+| MCP elicitation round-trips and task execution, the raw `tools/call` MRTR path (seam, budgets, caps, SEP-2663 tasks) | [decisions/019-mrtr-elicitation-raw-call-path.md](decisions/019-mrtr-elicitation-raw-call-path.md), [domains/tool-system/mcp-gateway.md](domains/tool-system/mcp-gateway.md#multi-round-trip-elicitation-raw-toolscall-path) |
 | WebFetch origin checks and configured loopback proxy tunnels | [domains/tool-system/builtins.md](domains/tool-system/builtins.md#webfetch-transport-and-ssrf-boundary), [decisions/017-webfetch-pinned-loopback-proxy-tunnels.md](decisions/017-webfetch-pinned-loopback-proxy-tunnels.md) |
 | Web search tool, provider backends                              | [domains/tool-system/websearch.md](domains/tool-system/websearch.md) |
 | Prompt builder, system-prompt composition                       | [domains/prompt-building.md](domains/prompt-building.md) |
@@ -123,7 +125,8 @@ specs/
     ├── 015-tool-result-image-channel.md      tool result images: carriage, eviction, compaction flattening
     ├── 016-truncated-by-token-limit-signal.md  advisory truncation signal beside StopReason
     ├── 017-webfetch-pinned-loopback-proxy-tunnels.md  pinned origin tunnels for SDK-configured loopback proxies
-    └── 018-mcp-go-v1-protocol-2026-07-28.md   mcp-go v1.8.0: dual-era wire, raw-path decoration, unwired elicitation
+    ├── 018-mcp-go-v1-protocol-2026-07-28.md   mcp-go v1.8.0: dual-era wire, raw-path decoration, unwired elicitation
+    └── 019-mrtr-elicitation-raw-call-path.md  era-gated raw tools/call MRTR loop, host elicitation seam, SEP-2663 task execution
 ```
 
 ## Decisions
@@ -147,5 +150,7 @@ specs/
 | [016](decisions/016-truncated-by-token-limit-signal.md) | Truncated-by-token-limit signal | `ChatResponse.TruncatedByTokenLimit` is set from the raw wire signal before any `tool_use` stop-reason override, and stays strictly advisory |
 | [017](decisions/017-webfetch-pinned-loopback-proxy-tunnels.md) | WebFetch pinned loopback proxy tunnels | Permit only the SDK-configured loopback proxy hop; pin hostname tunnels to locally vetted addresses while preserving the original origin URL and TLS identity |
 | [018](decisions/018-mcp-go-v1-protocol-2026-07-28.md) | mcp-go v1.8.0 and the 2026-07-28 protocol era | One-time bump onto the stateless core; the era negotiates per connection (`server/discover` → initialize fallback), raw `tools/list` keeps schema fidelity and gains the modern `_meta`/`Mcp-Method` decoration, MRTR/elicitation stay unwired, origin pinning stays defense-in-depth |
+| [020](decisions/020-dynamic-tool-list-refresh.md) | Live tool-list refresh via `notifications/tools/list_changed` | Per-connection refresh goroutine: a universal `OnNotification` sink plus the modern-era `subscriptions/listen` opt-in (legacy never sends it), a 500 ms trailing-edge debounce, the re-list under the handshake bound through the raw paging path, full-source-swap re-registration on real diffs only, non-fatal re-list failures, and a Close-join stop; the SEP-2549 TTL cache hints are a documented no-op |
+| [019](decisions/019-mrtr-elicitation-raw-call-path.md) | Era-gated raw `tools/call` with a manual MRTR elicitation loop and SEP-2663 task execution | The raw path runs only on modern-era connections with an elicitation seam or `TasksEnabled`; per-leg `callTimeout` budgets, form-only elicitation through the fl1nt-native host seam, capped questions, a clamped round-trip budget, verbatim `requestState` echo, clean refusals (url-mode, sampling, roots), and — with the extension declared — flat task results driven to terminal state by the local polling loop (`tasks/get`/`update`/`cancel`, `Mcp-Name` routing, `TaskTimeout`+TTL budget, cooperative cancellation, key-deduplicated elicitation via the same seam), while the client path stays byte-for-byte otherwise |
 
 Cross-repository decisions (the extraction program, the descend waves, the spec split, the cross-repository `go.work` cycle) are recorded in the consuming repositories' `specs/decisions/` and are never duplicated here. Numbering starts at `001` and covers fl1nt-internal decisions only. Number `014` is intentionally absent from this log: that decision is engine-side (loop completion at a step-budget boundary) and is not fl1nt-internal, so the slot is never filled here.
