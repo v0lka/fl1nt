@@ -170,6 +170,17 @@ The HTTP client first tries the **Streamable HTTP** transport; if that fails to 
 },
 ```
 
+### Protocol revisions
+
+The package speaks both MCP protocol eras, negotiated automatically per connection — there is no per-era configuration:
+
+- **Modern (`2026-07-28` and later)** — the stateless protocol core. The client negotiates through `server/discover`; every request carries the negotiated revision and a client-capability declaration in `_meta`, and HTTP requests carry `Mcp-Method`/`Mcp-Name` headers.
+- **Legacy (`2025-11-25` and earlier)** — the initialize/initialized handshake with session state on the wire; requests keep the classic undecorated JSON-RPC form.
+
+`Initialize` probes the modern discovery first and falls back to the handshake, so servers of either era connect with the same `ServerEntry`. The negotiated revision is reported per server through `ServerStatus.ProtocolVersion` (`"2026-07-28"`, `"2025-11-25"`, …; empty while a server is disconnected or never completed its negotiation) and `GetServer(name).ProtocolVersion()`. Era negotiation shares the per-server handshake timeout (`Timeout` above), so the worst-case HTTP connect time stays bounded at twice the configured handshake timeout.
+
+A tool that answers `input_required` — the modern multi-round-trip flow — fails the call with a clean error: the package registers no elicitation handler and declares no elicitation capability, so wiring an operator-facing round-trip stays a host decision.
+
 ## Environment variable expansion
 
 `${VAR}` references may appear in three places within a `ServerEntry`:
@@ -284,13 +295,13 @@ Config comparison uses the *expanded* config (see [Environment variable expansio
 ### Status and introspection
 
 ```go
-g.Status()      // []ServerStatus — per-server name, transport, connected, unhealthy, starting, tool count, tools, error
+g.Status()      // []ServerStatus — per-server name, transport, connected, unhealthy, starting, tool count, tools, error, protocol version
 g.ServerNames() // []string — all connected server names
 g.ToolCount()   // int — total tools across all CONNECTED servers (failed servers excluded; see Status())
 g.GetServer(n)  // *Server — a specific server by name, or nil
 ```
 
-`ServerStatus` is sorted by server name for deterministic output. `Unhealthy` is an advisory flag: it is set once a server hits three consecutive `tools/call` timeouts (`unhealthyTimeoutThreshold`, fixed SDK policy — not per-server configurable) and cleared by a subsequent successful call, by `Connect`, and by `Close`.
+`ServerStatus` is sorted by server name for deterministic output. `Unhealthy` is an advisory flag: it is set once a server hits three consecutive `tools/call` timeouts (`unhealthyTimeoutThreshold`, fixed SDK policy — not per-server configurable) and cleared by a subsequent successful call, by `Connect`, and by `Close`. `ProtocolVersion` is the MCP revision negotiated for the connection (`"2026-07-28"` and later = the stateless era; earlier revisions = the initialize era) — serialized as `protocol_version` and omitted for a server that never completed its negotiation, and empty while a server is disconnected.
 
 ## Complete example: stdio filesystem server
 

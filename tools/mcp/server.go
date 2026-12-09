@@ -103,11 +103,20 @@ type ServerConfig struct {
 
 // Server represents a connection to an external MCP server process.
 type Server struct {
-	name              string
-	client            *mcpclient.Client
-	tools             []ToolInfo
-	lastError         string
-	transportType     string
+	name          string
+	client        *mcpclient.Client
+	tools         []ToolInfo
+	lastError     string
+	transportType string
+	// protocolVersion is the MCP revision negotiated during
+	// initializeClientWithStartCtx (InitializeResult.ProtocolVersion).
+	// IsModernProtocol splits the two wire eras: 2026-07-28 and later repeat
+	// the revision in every raw request's _meta (see decorateModernListTools),
+	// earlier revisions keep the pre-upgrade wire form. Surfaced through
+	// ServerStatus.ProtocolVersion; cleared alongside the client on every
+	// close path and reset whenever Connect starts a new connection attempt.
+	// Guarded by mu.
+	protocolVersion   string
 	toolGroupOverride sdktools.ToolGroup // per-server group override from ServerConfig; empty = derive from transport
 	// timeout bounds the initialization handshake; callTimeout bounds a single
 	// tools/call. Both are resolved (never zero) from ServerConfig by
@@ -208,6 +217,12 @@ func (s *Server) Connect(ctx context.Context, cfg ServerConfig) error {
 	s.timeout, s.callTimeout = resolveTimeoutBounds(cfg)
 	s.consecutiveTimeouts = 0
 	s.unhealthy = false
+	// A new connection attempt starts a new negotiation: drop any revision a
+	// previous connection of this Server object negotiated, so a failed
+	// attempt can never leave a stale era behind on either transport (the
+	// stdio failure path would otherwise clear it via closeClientLocked while
+	// the HTTP failure path kept it). Initialize replaces it on success.
+	s.protocolVersion = ""
 
 	// Determine transport type (default to stdio when unspecified)
 	transportType := cfg.Transport
@@ -944,13 +959,19 @@ func (s *Server) initializeClientWithStartCtx(ctx, startCtx context.Context, cli
 		defer cancel()
 	}
 
-	if _, err := client.Initialize(initCtx, initReq); err != nil {
+	initResult, err := client.Initialize(initCtx, initReq)
+	if err != nil {
 		if _, timeoutErr := timeoutErrorFor(ctx, initCtx,
 			&TimeoutError{Server: s.name, Op: "initialize", Timeout: s.timeout}); timeoutErr != nil {
 			return timeoutErr
 		}
 		return fmt.Errorf("failed to initialize MCP server %s: %w", s.name, err)
 	}
+
+	// The negotiated revision picks the wire era for raw requests: the
+	// stateless core (2026-07-28 and later) repeats it in every request's
+	// _meta, initialize-era servers keep their pre-upgrade wire form.
+	s.protocolVersion = initResult.ProtocolVersion
 
 	return nil
 }
@@ -1041,11 +1062,46 @@ type rawListToolsPage struct {
 	NextCursor mcp.Cursor `json:"nextCursor,omitempty"`
 }
 
+// decorateModernListTools arms a raw tools/list request for the stateless
+// protocol core (2026-07-28 and later): the negotiated revision and an
+// explicit — empty — client-capability declaration travel in params._meta
+// (both are required on every modern request; the transport itself adds the
+// matching MCP-Protocol-Version header), and mcp.StandardHeaders mirrors the
+// wire method into the Mcp-Method header. Legacy revisions keep the exact
+// pre-upgrade wire form — undecorated params, no header. The paging decode is
+// untouched either way: every tool's inputSchema stays captured byte-for-byte,
+// never round-tripped through mcp.Tool (finding 51).
+func decorateModernListTools(version string, params *mcp.PaginatedParams) (http.Header, error) {
+	if !mcp.IsModernProtocol(version) {
+		return nil, nil
+	}
+	params.Meta = &mcp.Meta{}
+	params.Meta.SetProtocolVersion(version)
+	params.Meta.SetClientCapabilities(mcp.ClientCapabilities{})
+	// The headers mirror the body as sent, so they are built from the final
+	// (decorated) params encoding.
+	encoded, err := json.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode tools/list params: %w", err)
+	}
+	standard := mcp.StandardHeaders(version, mcp.MethodToolsList, encoded)
+	if len(standard) == 0 {
+		return nil, nil
+	}
+	header := make(http.Header, len(standard))
+	for name, value := range standard {
+		header.Set(name, value)
+	}
+	return header, nil
+}
+
 // listToolsRaw pages through tools/list on the server connection and returns
 // the discovered tools with their input schemas preserved byte-for-byte. It
 // mirrors what mcp-go's own paginated helper does on the wire (JSON-RPC
 // request with a params.cursor, JSON-RPC error surfaced as a Go error) while
-// decoding each page into rawTool so no schema keyword is lost.
+// decoding each page into rawTool so no schema keyword is lost. Modern-era
+// connections (see decorateModernListTools) additionally carry the per-request
+// _meta and Mcp-Method header the stateless core requires.
 //
 // Caller must hold s.mu (DiscoverTools holds it): the client and the transport
 // are read without an additional lock, same as the CallTool path reads the
@@ -1059,11 +1115,17 @@ func (s *Server) listToolsRaw(ctx context.Context) ([]ToolInfo, error) {
 	var tools []ToolInfo
 	cursor := mcp.Cursor("")
 	for {
+		params := mcp.PaginatedParams{Cursor: cursor}
+		header, err := decorateModernListTools(s.protocolVersion, &params)
+		if err != nil {
+			return nil, err
+		}
 		response, err := tr.SendRequest(ctx, transport.JSONRPCRequest{
 			JSONRPC: mcp.JSONRPC_VERSION,
 			ID:      mcp.NewRequestId(mcpRawRequestIDBase + mcpRawRequestID.Add(1)),
 			Method:  "tools/list",
-			Params:  mcp.PaginatedParams{Cursor: cursor},
+			Params:  params,
+			Header:  header,
 		})
 		if err != nil {
 			return nil, err
@@ -1232,6 +1294,7 @@ func (s *Server) Close() error {
 	s.client = nil
 	s.stdioCmd = nil
 	s.tools = nil
+	s.protocolVersion = ""
 	// A closed connection can no longer be slow: drop the advisory unhealthy
 	// mark together with the timeout streak and its recorded description
 	// (lastError), so Status() does not keep advertising Unhealthy: true — or a
@@ -1289,6 +1352,7 @@ func (s *Server) drainInflight(bound time.Duration) {
 func (s *Server) closeClientLocked(client *mcpclient.Client) error {
 	cmd := s.stdioCmd
 	s.stdioCmd = nil
+	s.protocolVersion = ""
 	return closeClientBounded(client, cmd, s.effectiveCloseGrace())
 }
 
@@ -1362,6 +1426,15 @@ func (s *Server) IsConnected() bool {
 	return s.client != nil
 }
 
+// ProtocolVersion returns the MCP revision negotiated for the current
+// connection, or "" while disconnected (a failed connect, a close, and the
+// start of a new Connect attempt all reset it).
+func (s *Server) ProtocolVersion() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.protocolVersion
+}
+
 // Status returns the current status of the server.
 func (s *Server) Status() ServerStatus {
 	s.mu.RLock()
@@ -1374,12 +1447,13 @@ func (s *Server) Status() ServerStatus {
 	}
 
 	return ServerStatus{
-		Name:      s.name,
-		Transport: s.transportType,
-		Connected: s.client != nil,
-		Unhealthy: s.unhealthy,
-		ToolCount: len(s.tools),
-		Tools:     toolNames,
-		Error:     s.lastError,
+		Name:            s.name,
+		Transport:       s.transportType,
+		Connected:       s.client != nil,
+		Unhealthy:       s.unhealthy,
+		ToolCount:       len(s.tools),
+		Tools:           toolNames,
+		Error:           s.lastError,
+		ProtocolVersion: s.protocolVersion,
 	}
 }

@@ -594,6 +594,12 @@ type ServerStatus struct {
 	ToolCount int      `json:"tool_count"`
 	Tools     []string `json:"tools"`
 	Error     string   `json:"error,omitempty"`
+	// ProtocolVersion is the MCP revision negotiated for the live connection
+	// ("2026-07-28" and later = stateless era, earlier dates = initialize
+	// era); empty for a server that never completed its handshake. Filled by
+	// Server.Status(); the gateway's failedServers entries (connect or
+	// discovery failures) omit it.
+	ProtocolVersion string `json:"protocol_version,omitempty"`
 }
 
 // GatewayConfig holds the raw MCP server entries for gateway initialization.

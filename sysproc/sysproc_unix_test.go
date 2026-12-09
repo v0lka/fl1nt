@@ -91,7 +91,7 @@ func TestKillTreeAfterWaitSignalsNothing(t *testing.T) {
 	defer func() {
 		// Reap the sentinel (it outlives the child by design).
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-		<-sentinelDone
+		<-sentinelDone //nolint:errcheck // reap only: the sentinel was just SIGKILLed, so its Wait error is the expected kill artifact; the receive exists to join the reaping goroutine before the test returns
 	}()
 
 	if err := child.Wait(); err != nil {

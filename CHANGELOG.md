@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.3.0] — 2026-12-09
+
+### Changed
+
+- Upgraded `github.com/mark3labs/mcp-go` from `v0.45.0` to `v1.8.0`, adding wire support for the MCP `2026-07-28` stateless protocol core. The mcp-go client negotiates the modern revision (`server/discover`) first and falls back to the initialize/initialized handshake, so servers of both eras keep working. Raw `tools/list` paging in `tools/mcp` now carries the per-request `_meta` (`protocolVersion`, `clientCapabilities`) and the `Mcp-Method` header on modern connections, while initialize-era servers keep the pre-upgrade wire form byte-identical. The negotiated revision is captured per connection, reset on close and at the start of each new connection attempt, and exposed through `Server.ProtocolVersion()` and the new `ServerStatus.ProtocolVersion` field (`protocol_version`). Tool input schemas are still preserved byte-for-byte, never decoded through `mcp.Tool`. A tool that answers `input_required` while the host handles no elicitation fails the call with a clean error — no panic, no hang. The worst-case HTTP connect time stays bounded at twice the configured handshake timeout: the modern discovery probe shares the handshake budget instead of adding to it.
+
 ## [v0.2.0] — 2026-12-05
 
 This release, based on `d2c6b37`, strengthens the library's safety checks, fixes tool argument handling in OpenAI Responses, and adds runnable integration examples.
@@ -50,4 +56,5 @@ Initial release of `github.com/v0lka/fl1nt`, a standalone Go library of low-leve
 - The root module pins Go `1.27.4` and reviewed dependency versions, including Flowsh `v0.9.1`. CI builds, lints, and tests on Linux, macOS, and Windows. Text files use LF line endings.
 
 [v0.2.0]: https://github.com/v0lka/fl1nt/compare/v0.1.0...d2c6b37c171bb4e138ccdd7dcd4fed3aa6fbab0e
+
 [v0.1.0]: https://github.com/v0lka/fl1nt/tree/v0.1.0
