@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // IsWithinPath returns true if child is equal to or a descendant of parent.
@@ -35,10 +36,12 @@ import (
 // Returns an error when containment cannot be decided: parent is empty, parent
 // and child live on different volumes (e.g. different Windows drives), or
 // either path's existing prefix cannot be resolved (permission denied, I/O
-// error, or a relative spelling with no existing component). Resolution is
-// strict — see [ResolveExistingPrefixStrict] — so a path that could not be
-// inspected never counts as contained; callers must treat an error as "not
-// contained" (fail closed).
+// error, or a relative spelling with no existing component; a component
+// longer than the filesystem's name limit is NOT such a failure — it is
+// climbed past as a non-existent tail, see [ResolveExistingPrefixStrict]).
+// Resolution is strict — see [ResolveExistingPrefixStrict] — so a path that
+// could not be inspected never counts as contained; callers must treat an
+// error as "not contained" (fail closed).
 func IsWithinPath(parent, child string) (bool, error) {
 	return isWithinPath(parent, child, false)
 }
@@ -356,11 +359,28 @@ func ResolveExistingPrefix(path string) string {
 //
 // A path whose components simply do not exist yet is NOT an error: resolution
 // climbs to the longest existing prefix and joins the raw remainder, exactly
-// as [ResolveExistingPrefix] does. The error cases are a non-ErrNotExist
-// failure (permission denied, I/O error) and a relative spelling that runs
-// out of components before any existing prefix is found.
+// as [ResolveExistingPrefix] does. A component longer than the filesystem's
+// per-component name limit belongs to the same class: no directory entry (and
+// no symlink) can ever exist at that position, so the climb passes it like a
+// missing component instead of failing the resolution — the verdict for a
+// not-yet-existing target must not depend on whether its spelling could
+// physically exist on the host that runs the check. The error cases are a
+// genuine inspection failure (permission denied, I/O error) and a relative
+// spelling that runs out of components before any existing prefix is found.
 func ResolveExistingPrefixStrict(path string) (string, error) {
 	return resolveExistingPrefix(path)
+}
+
+// isErrNameTooLong reports whether err marks a path component as impossible
+// to hold a directory entry because of its spelling's length: the POSIX
+// ENAMETOOLONG, plus the Windows codes a real lookup surfaces for the same
+// condition (see isErrNameTooLongOS). resolveExistingPrefix treats it exactly
+// like ErrNotExist — the component cannot exist, so resolution climbs past
+// it — because failing closed on it instead made the containment verdict
+// depend on whether the path's earlier components happened to exist on the
+// host that ran the check.
+func isErrNameTooLong(err error) bool {
+	return errors.Is(err, syscall.ENAMETOOLONG) || isErrNameTooLongOS(err)
 }
 
 // resolveExistingPrefix is the shared implementation: resolve the longest
@@ -380,7 +400,28 @@ func resolveExistingPrefix(path string) (string, error) {
 			// the OS would do with the remaining components.
 			return filepath.Join(resolved, path[len(candidate):]), nil
 		}
-		if errors.Is(err, os.ErrNotExist) {
+		// The two "tail cannot exist" error families both climb, one raw
+		// component at a time, to the longest existing prefix:
+		//
+		//   - ErrNotExist: the tail does not exist yet. A not-yet-created
+		//     write target must resolve through its future parent, so a
+		//     missing suffix is a normal input here, not a failure.
+		//   - isErrNameTooLong (ENAMETOOLONG and its Windows peers): the
+		//     component CANNOT exist — its spelling exceeds the filesystem's
+		//     per-component name limit, so no directory entry, and in
+		//     particular no symlink, can ever sit at that position, and a
+		//     future creation of it would land inside the resolved prefix.
+		//
+		// Treating the name-limit error as a resolution failure instead made
+		// the strict resolve fail closed on hosts where the path's earlier
+		// components exist (a long quoted shell operand flowsh modeled as a
+		// path-shaped CodeExec target under an existing workspace), while
+		// hosts without that prefix took the ErrNotExist climb for the exact
+		// same spelling — the containment verdict depended on which machine
+		// ran the check. Climbing past both families keeps the verdict
+		// host-independent; the raw remainder is joined back and judged by
+		// the caller's prefix check exactly as for a missing tail.
+		if errors.Is(err, os.ErrNotExist) || isErrNameTooLong(err) {
 			parent, ok := rawParent(candidate)
 			if !ok {
 				// No separator left (relative path at its top) — nothing

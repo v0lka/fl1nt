@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.4.2] — 2026-12-10
+
+### Fixed
+
+- Host-dependent containment verdicts for name-limit components in `pathutil`. The strict-prefix climb treated only `ErrNotExist` as "the tail does not exist (yet)"; `ENAMETOOLONG` — a single component longer than the filesystem's per-component name limit — failed the whole resolution, and since `IsWithinPath`/`IsWithinPathFold` fail closed on any resolution error, a path whose earlier components existed on the host was judged outside the root while a host without that prefix took the `ErrNotExist` climb and decided it in-root. The same spelling could produce opposite verdicts on different machines (seen end-to-end by a downstream host's deterministic corpus replay, whose baseline regenerated on one host class failed its CI on the other). The climb now passes the name-limit family exactly like a missing tail: `syscall.ENAMETOOLONG` plus the Windows codes a real lookup surfaces (`ERROR_INVALID_NAME`, `ERROR_FILENAME_EXCED_RANGE` — the same pair the symlink walk's `isInvalidPathErrorOS` matches), split per platform in `pathutil/errnametoolong_{unix,windows}.go`. Nothing else loosens: permission/I/O failures still fail the strict resolve, `ENOTDIR`/`EINVAL` are untouched, and the raw remainder still resolves `symlink/..` in OS component order, so traversal escapes in the tail are still decided (and still rejected). See ADR-021 (`specs/decisions/021-namelimit-climb-in-strict-resolve.md`) and the updated domain spec (`specs/domains/pathutil.md`).
+
 ## [v0.4.1] — 2026-12-10
 
 ### Fixed
