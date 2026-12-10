@@ -104,6 +104,11 @@ type taskServerScript struct {
 	// cancelError, when set, is the JSON-RPC error answered for tasks/cancel
 	// (the best-effort path must ignore it).
 	cancelError map[string]any
+	// hangCancel makes every tasks/cancel request sleep hangDuration before
+	// answering (past the client's leg budget — the cancel leg must time out
+	// client-side while the server keeps hanging, without that ever counting
+	// toward the server's unhealthy streak).
+	hangCancel bool
 	// polls counts the tasks/get requests served.
 	polls atomic.Int64
 }
@@ -201,6 +206,9 @@ func startModernTaskServer(t *testing.T, script *taskServerScript) (*httptest.Se
 			writeTaskJSON(t, w, id, map[string]any{}, nil)
 		case "tasks/cancel":
 			capture.record(msg.Method, body, r.Header, mustInt64(t, id))
+			if script.hangCancel {
+				time.Sleep(script.hangDuration)
+			}
 			if script.cancelError != nil {
 				writeTaskJSON(t, w, id, nil, script.cancelError)
 				return
@@ -616,6 +624,45 @@ func TestServer_CallTool_Task_InputRequiredNoHandler(t *testing.T) {
 	}
 	if cancels := capture.callsFor("tasks/cancel"); len(cancels) != 0 {
 		t.Errorf("the server saw %d tasks/cancel requests, want 0 (a refusal is not a cancellation)", len(cancels))
+	}
+}
+
+// TestServer_CallTool_Task_DeclineWithContentFailsClosed pins the task
+// path's reuse of the elicitation answer contract: an input_required task
+// whose seam answer is a decline (or cancel) carrying content fails closed —
+// the contradiction never reaches the wire, so no tasks/update is sent and
+// the error names the action and the content.
+func TestServer_CallTool_Task_DeclineWithContentFailsClosed(t *testing.T) {
+	live, capture := startModernTaskServer(t, &taskServerScript{
+		pollResults: []map[string]any{
+			flatTaskEnvelope("input_required", map[string]any{
+				"inputRequests": map[string]any{"q1": inputRequestWire()},
+			}),
+		},
+	})
+
+	s := connectTaskServer(t, live.URL, ServerConfig{
+		TasksEnabled: true,
+		ElicitationFunc: func(context.Context, ElicitationQuestion) (ElicitationAnswer, error) {
+			return ElicitationAnswer{
+				Action:  ElicitationActionDecline,
+				Content: json.RawMessage(`{"path":"/tmp/answer"}`),
+			}, nil
+		},
+	}, nil)
+
+	_, err := s.CallTool(context.Background(), "ask", nil)
+	if err == nil {
+		t.Fatal("CallTool with a decline answer carrying content = nil error, want the fail-closed contract error")
+	}
+	if !strings.Contains(err.Error(), "decline") || !strings.Contains(err.Error(), "carries content") {
+		t.Errorf("CallTool error = %v, want it to name the decline action and the content", err)
+	}
+	if updates := capture.callsFor("tasks/update"); len(updates) != 0 {
+		t.Errorf("the server saw %d tasks/update requests, want 0 (a contradictory answer never reaches the wire)", len(updates))
+	}
+	if st := s.Status(); st.Unhealthy {
+		t.Errorf("a host answer contract violation marked the server unhealthy: %+v", st)
 	}
 }
 
@@ -1155,5 +1202,46 @@ func TestServer_CallTool_Task_CancelLegIsBestEffort(t *testing.T) {
 	}
 	if cancels := capture.callsFor("tasks/cancel"); len(cancels) != 1 {
 		t.Errorf("the server saw %d tasks/cancel requests, want 1", len(cancels))
+	}
+}
+
+// TestServer_CallTool_Task_CancelLegTimeoutDoesNotGrowStreak pins the streak
+// attribution ADR-019 pins in text: only task_get/task_update legs may extend
+// the back-to-back timeout streak — the best-effort tasks/cancel leg fires
+// exactly when the caller is abandoning the task and its outcome is discarded
+// by contract, so a server that hangs on tasks/cancel (busy unwinding real
+// work) must never be marked unhealthy for it. The pre-fix code grew the
+// streak for every leg op, so unhealthyTimeoutThreshold abandoned tasks with
+// a hanging cancel turned the server Unhealthy while every surfaced error was
+// the op "task" budget timeout that "never grows the unhealthy streak".
+func TestServer_CallTool_Task_CancelLegTimeoutDoesNotGrowStreak(t *testing.T) {
+	live, capture := startModernTaskServer(t, &taskServerScript{
+		pollResults: []map[string]any{flatTaskEnvelope("working", nil)},
+		hangCancel:  true,
+		// Well past the client's per-leg bound, so the cancel leg times out
+		// client-side while the server keeps hanging.
+		hangDuration: 250 * time.Millisecond,
+	})
+
+	s := connectTaskServer(t, live.URL, ServerConfig{
+		TasksEnabled: true,
+		TaskTimeout:  60 * time.Millisecond,
+		CallTimeout:  80 * time.Millisecond,
+	}, nil)
+
+	for i := 0; i < unhealthyTimeoutThreshold; i++ {
+		_, err := s.CallTool(context.Background(), "ask", nil)
+		var timeoutErr *TimeoutError
+		if !errors.As(err, &timeoutErr) || timeoutErr.Op != "task" {
+			t.Fatalf("call %d error = %v, want the task-budget TimeoutError", i+1, err)
+		}
+	}
+	if st := s.Status(); st.Unhealthy {
+		t.Errorf("after %d task-budget expiries whose best-effort tasks/cancel legs hung, Unhealthy = true, want false (the cancel leg never grows the streak)",
+			unhealthyTimeoutThreshold)
+	}
+	if cancels := capture.callsFor("tasks/cancel"); len(cancels) < unhealthyTimeoutThreshold {
+		t.Errorf("the server saw %d tasks/cancel requests, want at least %d (one per abandoned task)",
+			len(cancels), unhealthyTimeoutThreshold)
 	}
 }

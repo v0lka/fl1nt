@@ -1959,9 +1959,10 @@ func validateElicitationRequests(server, tool string, requests mcp.InputRequests
 // questions through the host seam, in a deterministic id order, and returns
 // the wire-shaped input responses for the retry. The seam is called with the
 // CALLER's context — no per-leg deadline — because the human-in-the-loop wait
-// is the host's own budget to bind. A host answer with an unknown action, or
-// an accept without content, fails closed: the wire would carry an answer the
-// server cannot interpret.
+// is the host's own budget to bind. A host answer with an unknown action, an
+// accept without content, or a decline/cancel that carries content fails
+// closed: the wire would carry an answer the server cannot interpret (or
+// silently drop bytes the host meant to send).
 func fulfilElicitationRequests(
 	ctx context.Context,
 	elicitationFunc ElicitationFunc,
@@ -2003,7 +2004,15 @@ func fulfilElicitationRequests(
 			}
 			result.Content = answer.Content
 		case ElicitationActionDecline, ElicitationActionCancel:
-			// No content: the user did not answer the question.
+			// Fail closed on content: the answer contract (ADR-019) says a
+			// decline or cancel carries none, and a host that sends both has
+			// mixed the user's refusal with answer bytes — sending the wire
+			// form would silently drop the content, so the contradiction is
+			// surfaced as an error instead.
+			if len(answer.Content) > 0 {
+				return nil, fmt.Errorf("mcp server %s: tool %s: elicitation answer for request %q is %s but carries content",
+					server, tool, id, answer.Action)
+			}
 		default:
 			return nil, fmt.Errorf("mcp server %s: tool %s: elicitation answer for request %q has invalid action %q",
 				server, tool, id, answer.Action)

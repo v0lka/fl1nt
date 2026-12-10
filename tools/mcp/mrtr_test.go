@@ -539,6 +539,55 @@ func TestServer_CallTool_Raw_DeclineAndCancel(t *testing.T) {
 	}
 }
 
+// TestServer_CallTool_Raw_DeclineWithContentFailsClosed pins the answer
+// contract's fail-closed arm (ADR-019: "an accept must carry content,
+// decline/cancel must not"): a decline or cancel that also carries content is
+// a host-side contradiction — the wire form would silently drop the bytes —
+// so the call fails with a clean error naming the action, no retry leg is
+// sent, and the server is never marked unhealthy for the host's bug.
+func TestServer_CallTool_Raw_DeclineWithContentFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		action ElicitationAction
+	}{
+		{action: ElicitationActionDecline},
+		{action: ElicitationActionCancel},
+	} {
+		t.Run(string(tc.action), func(t *testing.T) {
+			capture := &toolCallCapture{}
+			live := startModernMRTRServer(t, elicitPathTool(),
+				func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					return mcpserver.NewInputRequestBuilder("ask-1").Elicit("q1", mcp.ElicitationParams{
+						Message:         "Which path should the tool read?",
+						RequestedSchema: elicitPathSchema(),
+					}).ToolResult(), nil
+				}, capture)
+
+			s := connectMRTR(t, live.URL, ServerConfig{
+				ElicitationFunc: func(context.Context, ElicitationQuestion) (ElicitationAnswer, error) {
+					return ElicitationAnswer{
+						Action:  tc.action,
+						Content: json.RawMessage(`{"path":"/tmp/answer"}`),
+					}, nil
+				},
+			})
+
+			_, err := s.CallTool(context.Background(), "ask", nil)
+			if err == nil {
+				t.Fatalf("CallTool with a %s answer carrying content = nil error, want the fail-closed contract error", tc.action)
+			}
+			if !strings.Contains(err.Error(), string(tc.action)) || !strings.Contains(err.Error(), "carries content") {
+				t.Errorf("CallTool error = %v, want it to name the %s action and the content", err, tc.action)
+			}
+			if calls := capture.snapshot(); len(calls) != 1 {
+				t.Errorf("the server saw %d tools/call requests, want 1 (a contract violation never retries)", len(calls))
+			}
+			if st := s.Status(); st.Unhealthy {
+				t.Errorf("a host answer contract violation marked the server unhealthy: %+v", st)
+			}
+		})
+	}
+}
+
 // TestServer_CallTool_Raw_RoundTripBudget pins the budget rule: a server that
 // keeps asking for input fails cleanly once the configured budget is spent
 // (one wire leg per budget unit), the failure is not a timeout (no unhealthy

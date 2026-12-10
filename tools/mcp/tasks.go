@@ -253,9 +253,13 @@ func decorateTaskLeg(version, method, taskID string, metaSlot **mcp.Meta, params
 // context) is already done is NOT a per-leg timeout: it is returned as the
 // raw transport error and classified upstream by taskFailure — the task
 // budget expiring must never grow the streak. Only a genuine per-leg
-// deadline — the leg's own callTimeout firing while the budget lives —
-// extends the back-to-back timeout streak, the same ADR-019 rule the
-// tools/call legs follow.
+// deadline on a streak-eligible leg — op task_get/task_update, the ADR-019
+// enumeration — extends the back-to-back timeout streak, the same rule the
+// tools/call legs follow. The best-effort tasks/cancel leg is deliberately
+// excluded: it fires exactly when the caller is abandoning the task, and its
+// outcome is discarded by contract, so a server slow to acknowledge the
+// cancellation of work it is still unwinding must never be marked unhealthy
+// for it.
 func (s *Server) sendTaskLeg(
 	taskCtx context.Context,
 	client *mcpclient.Client,
@@ -294,7 +298,7 @@ func (s *Server) sendTaskLeg(
 		isTimeout, timeoutErr := timeoutErrorFor(taskCtx, legCtx,
 			&TimeoutError{Server: s.name, Op: op, Tool: tool, Timeout: callTimeout})
 		if timeoutErr != nil {
-			if isTimeout {
+			if isTimeout && op != "task_cancel" {
 				s.mu.Lock()
 				s.consecutiveTimeouts++
 				if s.consecutiveTimeouts >= unhealthyTimeoutThreshold {

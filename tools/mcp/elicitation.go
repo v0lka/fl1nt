@@ -55,7 +55,10 @@ type ElicitationAnswer struct {
 	// Action is what the user did with the question.
 	Action ElicitationAction
 	// Content carries the answer conforming to the question's schema when
-	// Action is ElicitationActionAccept; ignored otherwise.
+	// Action is ElicitationActionAccept, and must be empty for decline and
+	// cancel: the answer contract fails closed on the contradiction (an
+	// answer that refuses the question while carrying answer bytes is a host
+	// bug, and silently dropping the bytes would hide it).
 	Content json.RawMessage
 }
 
