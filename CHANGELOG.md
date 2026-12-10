@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.4.1] — 2026-12-10
+
+### Fixed
+
+- Fail-closed elicitation answer contract in `tools/mcp`. An `ElicitationAnswer` that declines or cancels the question while also carrying `Content` is a host-side contradiction — the user refused the question, yet answer bytes were attached — and the previous behavior sent the bare refusal with those bytes silently dropped. Both wire paths that run the host seam (the raw `tools/call` multi round-trip loop and the task `input_required` path) now surface the contradiction as a clean, attributable error naming the server, tool, request id, and action: no retry leg is sent, and the server is never marked unhealthy. Regression tests pin both paths. The `ElicitationAnswer.Content` documentation now states the full contract — content conforming to the question's schema for accept, and none on decline or cancel — matching the answer contract in ADR-019.
+
+- The best-effort `tasks/cancel` leg no longer grows the consecutive-timeout streak in `tools/mcp`. The cancel leg fires exactly when the caller is abandoning the task (caller cancellation or overall task budget expiry) and its outcome is discarded by contract, but a server slow to acknowledge the cancellation while unwinding real work was still counted toward the back-to-back timeout threshold (3 legs) that marks it unhealthy — repeated abandoned tasks could flip a healthy server to `Unhealthy` on slow cancel acknowledgments alone. Genuine per-leg timeouts on the streak-eligible legs (`tasks/get` and `tasks/update`, the ADR-019 enumeration) extend the streak exactly as before, and the overall task budget expiring (`TimeoutError{op:"task"}`) already never did. A regression test pins that a server hanging on `tasks/cancel` across repeated abandoned tasks stays healthy.
+
 ## [v0.4.0] — 2026-12-10
 
 ### Added
