@@ -222,6 +222,90 @@ func TestStdioEnvPATH(t *testing.T) {
 	}
 }
 
+func TestStdioEnvPATHEXT(t *testing.T) {
+	t.Run("child env value wins, case-insensitively on Windows", func(t *testing.T) {
+		if got := stdioEnvPATHEXT([]string{"PathExt=.A;.B"}, "windows"); got != ".A;.B" {
+			t.Errorf("stdioEnvPATHEXT = %q, want the child env value \".A;.B\"", got)
+		}
+	})
+
+	t.Run("last case-variant wins on Windows", func(t *testing.T) {
+		if got := stdioEnvPATHEXT([]string{"PATHEXT=.A", "pathext=.B"}, "windows"); got != ".B" {
+			t.Errorf("stdioEnvPATHEXT = %q, want the last value \".B\"", got)
+		}
+	})
+
+	t.Run("process env is the fallback when the child declares none", func(t *testing.T) {
+		t.Setenv("PATHEXT", ".AMBIENT")
+		if got := stdioEnvPATHEXT([]string{"HOME=/h"}, "windows"); got != ".AMBIENT" {
+			t.Errorf("stdioEnvPATHEXT = %q, want the process fallback \".AMBIENT\"", got)
+		}
+	})
+
+	t.Run("an explicitly empty child value is honored, not fallen back from", func(t *testing.T) {
+		// A declared-but-empty PATHEXT selects the default suffix set, the
+		// same way an empty process PATHEXT does for exec.LookPath.
+		t.Setenv("PATHEXT", ".AMBIENT")
+		if got := stdioEnvPATHEXT([]string{"PATHEXT="}, "windows"); got != "" {
+			t.Errorf("stdioEnvPATHEXT = %q, want the declared empty value", got)
+		}
+	})
+
+	t.Run("unix matches the exact key only", func(t *testing.T) {
+		t.Setenv("PATHEXT", "")
+		if got := stdioEnvPATHEXT([]string{"PathExt=.A"}, "linux"); got != "" {
+			t.Errorf("stdioEnvPATHEXT = %q, want \"\": case variants do not match on Unix", got)
+		}
+	})
+}
+
+func TestSplitStdioPathList(t *testing.T) {
+	tests := []struct {
+		name string
+		path string
+		goos string
+		want []string
+	}{
+		{name: "unix splits on colons", path: "/a:/b", goos: "linux", want: []string{"/a", "/b"}},
+		{name: "windows splits on semicolons", path: `C:\a;C:\b`, goos: "windows", want: []string{`C:\a`, `C:\b`}},
+		{
+			// A quoted element keeps an embedded separator — the spelling
+			// some installers write for "C:\Program Files"-style entries.
+			name: "quoted element keeps an embedded separator",
+			path: `"C:\a b";C:\c`,
+			goos: "windows",
+			want: []string{`C:\a b`, `C:\c`},
+		},
+		{
+			name: "quotes are stripped from every element",
+			path: `"C:\Program Files\nodejs"`,
+			goos: "windows",
+			want: []string{`C:\Program Files\nodejs`},
+		},
+		{
+			name: "an unbalanced quote swallows the rest, quotes still stripped",
+			path: `"C:\a;C:\b`,
+			goos: "windows",
+			want: []string{`C:\a;C:\b`},
+		},
+		{
+			name: "empty elements survive for the caller to skip",
+			path: `;;C:\a`,
+			goos: "windows",
+			want: []string{"", "", `C:\a`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := splitStdioPathList(tt.path, tt.goos)
+			if strings.Join(got, "\x00") != strings.Join(tt.want, "\x00") {
+				t.Errorf("splitStdioPathList(%q, %s) = %q, want %q", tt.path, tt.goos, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestIsBareCommand(t *testing.T) {
 	tests := []struct {
 		command string
@@ -268,20 +352,22 @@ func TestHasWindowsExt(t *testing.T) {
 }
 
 func TestWindowsPathExts(t *testing.T) {
-	t.Run("unset falls back to the default set", func(t *testing.T) {
-		got := windowsPathExts()
+	t.Run("empty value falls back to the default set", func(t *testing.T) {
+		// Deterministic by construction: windowsPathExts maps its argument,
+		// never the ambient PATHEXT (the caller resolves the value — see
+		// stdioEnvPATHEXT and TestStdioEnvPATHEXT).
+		got := windowsPathExts("")
 		want := []string{".com", ".exe", ".bat", ".cmd"}
 		if strings.Join(got, ",") != strings.Join(want, ",") {
-			t.Errorf("windowsPathExts() = %q, want %q", got, want)
+			t.Errorf("windowsPathExts(\"\") = %q, want %q", got, want)
 		}
 	})
 
-	t.Run("variable is lowercased, split, dot-prefixed, empties skipped", func(t *testing.T) {
-		t.Setenv("PATHEXT", ".COM;EXE;.BA;")
-		got := windowsPathExts()
+	t.Run("value is lowercased, split, dot-prefixed, empties skipped", func(t *testing.T) {
+		got := windowsPathExts(".COM;EXE;.BA;")
 		want := []string{".com", ".exe", ".ba"}
 		if strings.Join(got, ",") != strings.Join(want, ",") {
-			t.Errorf("windowsPathExts() = %q, want %q", got, want)
+			t.Errorf("windowsPathExts(%q) = %q, want %q", ".COM;EXE;.BA;", got, want)
 		}
 	})
 }
@@ -352,6 +438,17 @@ func TestResolveStdioCommandForOS_MissesLeaveCommandUnchanged(t *testing.T) {
 		{name: "unix miss with empty elements", command: "fl1nt-no-such-binary", env: []string{"PATH=:/nonexistent-fl1nt-dir::"}, goos: "linux"},
 		{name: "windows miss", command: "fl1nt-no-such-binary", env: []string{"PATH=C:\\nonexistent-fl1nt-dir"}, goos: "windows"},
 		{name: "windows miss case-variant PATH key", command: "fl1nt-no-such-binary", env: []string{"Path=C:\\nonexistent-fl1nt-dir"}, goos: "windows"},
+		{
+			// Fail-closed on relative elements (exec.ErrDot semantics): a
+			// relative element must behave as a miss, never as a launch of
+			// whatever the parent's cwd resolves it to.
+			name:    "unix relative PATH element is skipped",
+			command: "fl1nt-no-such-binary",
+			env:     []string{"PATH=./subdir"},
+			goos:    "linux",
+		},
+		{name: "windows relative PATH element is skipped", command: "fl1nt-no-such-binary", env: []string{"PATH=bin;C:\\nonexistent-fl1nt-dir"}, goos: "windows"},
+		{name: "windows drive-relative PATH element is skipped", command: "fl1nt-no-such-binary", env: []string{"PATH=C:bin"}, goos: "windows"},
 	}
 
 	for _, tt := range tests {
@@ -408,6 +505,24 @@ func TestResolveStdioCommandForOS_FilesystemHits(t *testing.T) {
 			}
 		})
 
+		t.Run("unix requires access, not just an execute bit", func(t *testing.T) {
+			// 0050: group-execute only, nothing for the owner. This process
+			// owns the file, so access(X_OK) denies while the mode bits
+			// pass — the false hit exec's findExecutable exists to reject
+			// (its Eaccess check): stopping the walk here would fail the
+			// spawn with EACCES instead of continuing to the next entry.
+			if os.Geteuid() == 0 {
+				t.Skip("running as root: access(X_OK) succeeds regardless of the owner bits")
+			}
+			if err := os.WriteFile(joined("groupexec"), []byte("#!/bin/sh\nexit 0\n"), 0o050); err != nil {
+				t.Fatalf("write group-only-executable candidate: %v", err)
+			}
+			got := resolveStdioCommandForOS("groupexec", env, goos)
+			if got != "groupexec" {
+				t.Errorf("group-only executable resolved to %q, want the command unchanged", got)
+			}
+		})
+
 		t.Run("directories are walked in PATH order", func(t *testing.T) {
 			other := t.TempDir()
 			if err := os.WriteFile(filepath.Join(other, "hitbin"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
@@ -417,6 +532,43 @@ func TestResolveStdioCommandForOS_FilesystemHits(t *testing.T) {
 			first := resolveStdioCommandForOS("hitbin", []string{"PATH=" + other + ":" + dir}, goos)
 			if first != filepath.Join(other, "hitbin") {
 				t.Errorf("first PATH directory lost precedence: %q", first)
+			}
+		})
+
+		t.Run("unix relative PATH element is not honored even when it would hit", func(t *testing.T) {
+			// exec.LookPath would return ErrDot for a relative hit and
+			// exec.Command refuses to start it (go.dev/blog/path-security):
+			// honoring a relative element here would instead launch whatever
+			// the PARENT's working directory resolves it to — for an engine
+			// whose cwd is the workspace, a workspace-controlled binary. The
+			// executable below genuinely exists; only the element being
+			// relative keeps it unreached.
+			t.Chdir(dir) // restored on cleanup; these subtests are not parallel
+			rel := "fl1nt-rel-dir"
+			if err := os.Mkdir(rel, 0o755); err != nil {
+				t.Fatalf("mkdir relative element: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(rel, "hitbin"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatalf("write candidate: %v", err)
+			}
+			if got := resolveStdioCommandForOS("hitbin", []string{"PATH=" + rel}, goos); got != "hitbin" {
+				t.Errorf("relative PATH element resolved to %q, want the command unchanged", got)
+			}
+		})
+	}
+
+	if goos == "windows" {
+		t.Run("windows relative PATH element is not honored even when it would hit", func(t *testing.T) {
+			t.Chdir(dir) // restored on cleanup; these subtests are not parallel
+			rel := "fl1nt-rel-dir"
+			if err := os.Mkdir(rel, 0o755); err != nil {
+				t.Fatalf("mkdir relative element: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(rel, "hitbin.exe"), []byte("stub"), 0o644); err != nil {
+				t.Fatalf("write candidate: %v", err)
+			}
+			if got := resolveStdioCommandForOS("hitbin", []string{"PATH=" + rel}, goos); got != "hitbin" {
+				t.Errorf("relative PATH element resolved to %q, want the command unchanged", got)
 			}
 		})
 	}
@@ -471,6 +623,14 @@ func TestServer_Connect_StdioResolvesBareCommandThroughChildPATH(t *testing.T) {
 	}
 	if cmd.Path != binary {
 		t.Errorf("child command = %q, want the resolved copy %q", cmd.Path, binary)
+	}
+	// exec.Command(name, ...) keeps Args[0] == name while Path is the
+	// LookPath result; a launcher dispatching on argv[0] (busybox-style
+	// multi-call binaries, symlinked wrappers) depends on that, so the
+	// resolved rewrite must change where the executable comes from — never
+	// who the child believes it is.
+	if cmd.Args[0] != filepath.Base(exe) {
+		t.Errorf("child argv[0] = %q, want the configured bare command %q", cmd.Args[0], filepath.Base(exe))
 	}
 	if got := envCount(cmdEnv, "PATH", runtime.GOOS); got != 1 {
 		t.Errorf("child PATH declared %d times, want 1 (merge must drop the inherited entry): %q", got, cmdEnv)

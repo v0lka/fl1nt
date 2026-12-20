@@ -17,8 +17,10 @@ import (
 //     will see, because os/exec resolves it in the PARENT's PATH instead.
 //
 // Both operate on operator-authored config (trusted input per SECURITY.md's
-// threat model), and both are pure functions of (input, goos) so their
-// platform semantics are testable on any host.
+// threat model), and both are parameterized by goos so their platform
+// semantics are testable on any host — the one documented deviation: the
+// Windows PATHEXT read falls back to the process environment when the child
+// env declares none, mirroring exec.LookPath's own os.Getenv read.
 
 // mergeStdioEnv layers the explicit cfg.Env values over the allowlisted
 // inherited environment for the current host OS. An inherited entry whose
@@ -84,6 +86,16 @@ func stdioEnvKeyDeclared(key string, overrides map[string]string, goos string) b
 // keeps the last occurrence; that is also the value a child's own PATH search
 // observes.
 func stdioEnvPATH(env []string, goos string) (string, bool) {
+	return stdioEnvValue(env, "PATH", goos)
+}
+
+// stdioEnvValue returns the value of the environment variable named name as
+// the child process resolves it in env: exact key match everywhere except
+// Windows, which matches names case-insensitively; the LAST occurrence wins
+// (the value os/exec's environment dedup keeps). ok reports whether env
+// declares the variable at all — an entry with an empty value is found, not
+// absent.
+func stdioEnvValue(env []string, name, goos string) (string, bool) {
 	value := ""
 	found := false
 	for _, entry := range env {
@@ -91,11 +103,24 @@ func stdioEnvPATH(env []string, goos string) (string, bool) {
 		if !ok {
 			continue
 		}
-		if goos == "windows" && strings.EqualFold(key, "PATH") || goos != "windows" && key == "PATH" {
+		if goos == "windows" && strings.EqualFold(key, name) || goos != "windows" && key == name {
 			value, found = v, true
 		}
 	}
 	return value, found
+}
+
+// stdioEnvPATHEXT returns the PATHEXT value the Windows resolution tries:
+// the child env's own value when it declares one — an operator override
+// cfg.Env["PATHEXT"] selects the suffixes the child's own PATH search would
+// try, which is the point of resolving through the child — otherwise the
+// parent process's, which is the value exec.LookPath itself would read
+// (os.Getenv("PATHEXT")). Only the fallback touches the process environment.
+func stdioEnvPATHEXT(env []string, goos string) string {
+	if v, ok := stdioEnvValue(env, "PATHEXT", goos); ok {
+		return v
+	}
+	return os.Getenv("PATHEXT")
 }
 
 // resolveStdioCommand resolves a bare command name against the PATH in env —
@@ -113,13 +138,33 @@ func stdioEnvPATH(env []string, goos string) (string, bool) {
 // lp_windows.go) so the file that would win a PATH search over these
 // directories wins here: directories in PATH order, an empty element skipped
 // (it means the current directory on POSIX, and a stdio server's WorkDir can
-// be an untrusted workspace), Unix requires an execute bit on a non-directory,
-// Windows tries the PATHEXT suffixes in order with a command that already
-// carries an extension tried first. A hit is returned as an absolute path
-// (exec bypasses its PATH search for separator-bearing commands, which is
-// what carries the rewrite to the spawn; the absolute form also keeps a
-// relative PATH element resolving against the parent's working directory,
-// as exec.LookPath itself would, even when cmd.Dir moves the child).
+// be an untrusted workspace), a Windows list split quote-aware — a quoted
+// element keeps an embedded ';' and loses its quotes, exactly as
+// filepath.SplitList does (path/filepath path_windows.go) — Unix requires a
+// file the process can actually execute (an effective access(X_OK) check
+// mirroring exec's findExecutable, with its permission-bits fallback when
+// the check itself cannot run), Windows tries the PATHEXT suffixes in order
+// with a command that already carries an extension tried first. Two
+// deliberate departures, both toward closure:
+//
+//   - A RELATIVE PATH element is skipped rather than searched. exec.LookPath
+//     would return a relative hit alongside ErrDot and exec.Command refuses
+//     to start it (go.dev/blog/path-security); honoring it here instead
+//     would launch whatever the PARENT's working directory resolves it to —
+//     for an engine whose cwd is the (untrusted) workspace, a
+//     workspace-controlled binary — and would disagree with the child's own
+//     PATH search whenever cmd.Dir moves it. Skipping keeps a relative
+//     element exactly as ineffective as it is for the child: no rewrite, the
+//     parent-PATH spawn stands.
+//   - PATHEXT is read from the child env first, the process environment only
+//     as a fallback (see stdioEnvPATHEXT) — a divergence from LookPath that
+//     is the feature: the resolution must see the suffixes the CHILD would
+//     try.
+//
+// A hit is returned as an absolute, cleaned path (exec bypasses its PATH
+// search for separator-bearing commands, which is what carries the rewrite
+// to the spawn; only absolute elements are searched, so the result is always
+// absolute and does not depend on any working directory).
 //
 // The command is returned unchanged when it is empty, is not bare, when env
 // declares no PATH, or when nothing executable matches: the spawn then
@@ -144,10 +189,19 @@ func resolveStdioCommandForOS(command string, env []string, goos string) string 
 	}
 	var exts []string
 	if goos == "windows" {
-		exts = windowsPathExts()
+		exts = windowsPathExts(stdioEnvPATHEXT(env, goos))
 	}
-	for _, dir := range strings.Split(path, string(stdioPathListSeparator(goos))) {
+	for _, dir := range splitStdioPathList(path, goos) {
 		if dir == "" {
+			continue
+		}
+		if !filepath.IsAbs(dir) {
+			// Fail-closed on relative elements: an ErrDot hit resolved
+			// against the parent's cwd is a workspace-controlled launch
+			// (see the doc comment on resolveStdioCommand), so a relative
+			// element behaves as a miss here. Joining it could only ever
+			// yield a relative path, which would additionally resolve
+			// against cmd.Dir — a third directory — at spawn time.
 			continue
 		}
 		for _, candidate := range commandCandidates(command, goos, exts) {
@@ -155,9 +209,8 @@ func resolveStdioCommandForOS(command string, env []string, goos string) string 
 			if !isExecutableFile(joined, goos) {
 				continue
 			}
-			if abs, err := filepath.Abs(joined); err == nil {
-				return abs
-			}
+			// dir is absolute and candidates carry no separators, so Join
+			// returns the cleaned absolute hit directly.
 			return joined
 		}
 	}
@@ -172,6 +225,40 @@ func stdioPathListSeparator(goos string) rune {
 		return ';'
 	}
 	return ':'
+}
+
+// splitStdioPathList splits a PATH value into its directory elements for
+// goos, mirroring filepath.SplitList (path/filepath path_windows.go /
+// path_unix.go) — the element handling exec.LookPath itself applies. On
+// Windows the split is quote-aware: a quoted element keeps an embedded ';'
+// and every '"' is dropped, so a list some installers write —
+// `"C:\Program Files\nodejs";C:\Windows` — yields the two directories the
+// child's own search would visit instead of two paths that stat nowhere.
+// Elsewhere the list is split on the bare separator, as filepath.SplitList
+// does there.
+func splitStdioPathList(path, goos string) []string {
+	if goos != "windows" {
+		return strings.Split(path, string(stdioPathListSeparator(goos)))
+	}
+	sep := byte(stdioPathListSeparator(goos))
+	list := make([]string, 0, strings.Count(path, ";")+1)
+	start, quoted := 0, false
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if c == '"' {
+			quoted = !quoted
+			continue
+		}
+		if c == sep && !quoted {
+			list = append(list, path[start:i])
+			start = i + 1
+		}
+	}
+	list = append(list, path[start:])
+	for i, s := range list {
+		list[i] = strings.ReplaceAll(s, `"`, ``)
+	}
+	return list
 }
 
 // isBareCommand reports whether command would go through exec's PATH search
@@ -197,14 +284,17 @@ func hasWindowsExt(file string) bool {
 }
 
 // windowsPathExts mirrors exec's PATHEXT rule (pathExt, os/exec
-// lp_windows.go): the variable when set — lowercased, ";"-split, empty
+// lp_windows.go): the value when set — lowercased, ";"-split, empty
 // elements skipped, a leading dot ensured — else .com/.exe/.bat/.cmd.
 // Windows resolves executables by extension, so the walk must try the same
-// suffixes LookPath would.
-func windowsPathExts() []string {
+// suffixes LookPath would. pathExt is the PATHEXT value to interpret — the
+// child env's, falling back to the process's (see stdioEnvPATHEXT) — so the
+// function is a pure mapping from that value to the suffix list and is
+// deterministic under test.
+func windowsPathExts(pathExt string) []string {
 	var exts []string
-	if x := os.Getenv("PATHEXT"); x != "" {
-		for _, e := range strings.Split(strings.ToLower(x), ";") {
+	if pathExt != "" {
+		for _, e := range strings.Split(strings.ToLower(pathExt), ";") {
 			if e == "" {
 				continue
 			}
@@ -240,9 +330,15 @@ func commandCandidates(command, goos string, exts []string) []string {
 
 // isExecutableFile reports whether path is an executable regular file under
 // goos's rule: Windows needs existence and not-a-directory (exec's chkStat —
-// it never consults execute bits), Unix additionally requires an execute bit
-// (mode&0111, the mode-bit fallback of exec's findExecutable — its Eaccess
-// fast path is not exported).
+// it never consults execute bits). Unix requires that the current process
+// can actually execute the file: an effective access(X_OK) check first
+// (stdioAccessXOK, standing in for exec findExecutable's unexported Eaccess
+// fast path), falling back to the permission bits (mode&0111) only when the
+// check itself cannot run (ENOSYS, seccomp EPERM — the same two cases exec
+// falls back on). The mode bits alone would call an 0750 root:group file
+// executable while the process is outside the group: the walk would stop on
+// it and the spawn would fail with EACCES instead of continuing to the next
+// PATH entry.
 func isExecutableFile(path, goos string) bool {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
@@ -250,6 +346,14 @@ func isExecutableFile(path, goos string) bool {
 	}
 	if goos == "windows" {
 		return true
+	}
+	accessErr := stdioAccessXOK(path)
+	if accessErr == nil {
+		return true
+	}
+	if !stdioAccessFallback(accessErr) {
+		// The check ran and denied execution: not a hit for this process.
+		return false
 	}
 	return info.Mode()&0o111 != 0
 }

@@ -571,6 +571,14 @@ func (s *Server) connectStdio(ctx context.Context, cfg ServerConfig) (*mcpclient
 						"server", s.name, "command", command, "resolved", resolved)
 				}
 				cmd := exec.CommandContext(cmdCtx, resolved, args...)
+				// exec.Command keeps Args[0] == the configured name while
+				// Path is the LookPath result; preserve that contract across
+				// the rewrite so a launcher that dispatches on argv[0] —
+				// busybox-style multi-call binaries, symlinked wrappers —
+				// sees the configured name, not the resolved absolute path
+				// (review finding: the rewrite must change WHERE the
+				// executable comes from, not WHO the child believes it is).
+				cmd.Args[0] = command
 				cmd.Env = cmdEnv
 				if workDir != "" {
 					cmd.Dir = workDir
