@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Removed
+
+- The `embedded` provider timeout class from `llmbudget`. `ClassEmbedded`, the reserved provider name `EmbeddedProviderName`, and the `FloorEmbedded` (600 s) / `CeilingEmbedded` (1800 s) bounds are gone; `ParseClass` recognizes only `local` and `remote`, so `timeout_class: embedded` is unrecognized — `ParseClass` returns `false` for it, it counts as absent, and the loopback/remote inference applies, while a host config gate that validates the key rejects it. `Classify` is now `Classify(baseURL, timeoutClass)` — it resolves an explicit override, then a loopback base URL as `local`, then `remote`; the unused `providerName` parameter is removed. The Bonsai 2 27B catalog entries in `llm` are unaffected. Exported identifiers are removed and `Classify` lost a parameter, so this is a breaking change for hosts that referenced them; a host that set `timeout_class: embedded` must drop the key — inference then applies (loopback → `local`, anything else → `remote`) — and a host calling `Classify` drops its first argument. See the Historical Note in [ADR-004](specs/decisions/004-adaptive-llm-request-budgets.md#historical-note).
+
 ## [v0.4.8] — 2026-12-16
 
 ### Changed

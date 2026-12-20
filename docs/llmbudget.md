@@ -24,7 +24,7 @@ base := http.DefaultTransport
 
 budgetRT := llmbudget.NewTransport(base, llmbudget.TransportOptions{
     Table:           table,
-    Class:           llmbudget.Classify("openai_compatible", baseURL, ""), // or an explicit timeout_class
+    Class:           llmbudget.Classify(baseURL, ""), // or an explicit timeout_class
     Wire:            llmbudget.WireJSONModel,   // or WireURLModel for the gemini path shape
     ProviderName:    "openai_compatible",
     Overrides:       func(model string) llmbudget.ModelOverrides {
@@ -87,11 +87,10 @@ deadline.
 | ----- | ---- | ----- | ------- |
 | `ClassRemote` | a hosted provider | 120 s | 600 s (the legacy fixed value — a remote model is never worse off) |
 | `ClassLocal` | loopback `openai_compatible` endpoints (Ollama, LM Studio, …) | 300 s | 1800 s |
-| `ClassEmbedded` | the backend-owned `embedded` provider by reserved name | 600 s | 1800 s |
 
-`llmbudget.Classify(providerName, baseURL, timeoutClass)` resolves it: an
-explicit `timeout_class` override wins (even over the embedded name rule), then
-the reserved name `embedded`, then a loopback `base_url`, then remote.
+`llmbudget.Classify(baseURL, timeoutClass)` resolves it: an explicit
+`timeout_class` override wins, then a loopback `base_url` is local and the rest
+remote — the provider name plays no part.
 `ParseClass` maps a config string and reports whether it was recognized — an
 unrecognized value counts as absent.
 
@@ -168,7 +167,7 @@ what the learner currently believes without reaching into the table.
 | Every call gets 600 s | The model has fewer than `WarmupMinSamples` samples — feed the table via `Ingest` with durations from `AttemptRecorder`. |
 | A retry made the next budget 3× too big | The recorder measured the caller's whole call instead of one attempt. Install the recorder where a single attempt happens. |
 | A timeout was classified as a provider abort | The classification must consult `llmbudget.IsOwnBudgetExpiry` first. |
-| A local model is cut off at 600 s | It classified as remote — pass an explicit `timeout_class` (or the reserved `embedded` name) so it gets its own envelope. |
+| A local model is cut off at 600 s | It classified as remote — pass an explicit `timeout_class` so it gets its own envelope. |
 | Budgets never shrink | Samples are a 32-entry ring per model: recent behaviour only. If the ring is full of slow samples, it takes `SampleWindow` fast ones to move. |
 
 ## Related

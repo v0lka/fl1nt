@@ -8,7 +8,7 @@ Learns a per-model request deadline from the traffic a host is generating anyway
 
 - `llmbudget/table.go` - `BudgetTable`, `NewBudgetTable`, `Sample` (`In`/`Out`/`Duration`), `Ingest`, `Escalate`, the diagnostics readers `SampleCount(key)`/`Samples(key)` (a copy, oldest first), the per-model ring that retains `SampleWindow` samples
 - `llmbudget/estimator.go` - `ResolveDeadline`, `ResolverInput`, `BudgetInput`, the ordinary-least-squares fit, the p85 pricing, the three-rung degradation ladder (`MinFitSamples`)
-- `llmbudget/classify.go` - `Class` (`local`/`remote`/`embedded`) with its `Floor()`/`Ceiling()` bounds, `Classify` (loopback/`embedded` heuristic over a caller-supplied provider name, base URL and `timeout_class` override), `ParseClass`, `EmbeddedProviderName`
+- `llmbudget/classify.go` - `Class` (`local`/`remote`) with its `Floor()`/`Ceiling()` bounds, `Classify` (loopback heuristic over a caller-supplied base URL and `timeout_class` override; the provider name is not an input), `ParseClass`
 - `llmbudget/transport.go` - the `Transport` RoundTripper (with `Base()` exposing the wrapped transport beneath the arming and `CloseIdleConnections()` forwarding to it, so a host client's keep-alive pool is not stranded) and `TransportOptions` (the host-parameterization seam: `Table`, `Class`, `Wire`/`WireFormat`, `ProviderName`, `Overrides`/`ModelOverrides`, `GlobalRequestTimeout`, `AdaptiveEnabled`, `Logger`), `ExtractModel`, `IsOwnBudgetExpiry`, and the bounded body inspection (`budgetBodyPeekBytes`, 1 MiB) with its provisional deadline
 - `llmbudget/limits.go` - exported floors/ceilings/warmup constants and `SampleWindow` (32), shared with host config validation (a bound that exists at only one layer is a bound an operator can walk around)
 - `llmbudget/attempt.go` - `AttemptRecorder`/`NewAttemptRecorder` and `WithAttemptRecorder` (context-carried), so a sample's duration is the winning provider attempt, not a retrying caller's whole call
@@ -24,8 +24,8 @@ type BudgetTable struct{ /* 32 most recent samples per model key */ }
 // + latched escalation, clamped to the class envelope.
 func (t *BudgetTable) ResolveDeadline(in ResolverInput) time.Duration
 
-// Class envelope: floor/ceiling per local (300s/1800s), remote (120s/600s),
-// embedded (600s/1800s). The remote ceiling equals the legacy fixed 600s.
+// Class envelope: floor/ceiling per local (300s/1800s), remote (120s/600s).
+// The remote ceiling equals the legacy fixed 600s.
 type Class string
 
 // The budget's RoundTripper: arms the resolved deadline when enabled and the
@@ -81,7 +81,7 @@ The library carries no config file: the host maps its own keys (a global request
 
 | Parameter | Field | Meaning |
 | --------- | ----- | ------- |
-| class | `TransportOptions.Class` | `local` / `remote` / `embedded`; selects the floor/ceiling |
+| class | `TransportOptions.Class` | `local` / `remote`; selects the floor/ceiling |
 | kill-switch | `TransportOptions.AdaptiveEnabled` | false → the legacy fixed regime (global timeout, else 600 s) |
 | global fixed timeout | `TransportOptions.GlobalRequestTimeout` | >0 → fixed deadline, never escalated |
 | per-model fixed timeout | `ModelOverrides.RequestTimeout` | >0 → fixed deadline, never escalated; only a wire-extracted model matches |

@@ -29,10 +29,10 @@ func main() {
 	for _, p := range []struct{ name, baseURL, override string }{
 		{"openai", "https://api.openai.com/v1", ""},
 		{"lmstudio", "http://127.0.0.1:1234/v1", ""},
-		{"embedded", "", ""},
+		{"ollama", "http://localhost:11434/v1", ""},
 		{"custom", "https://example.com", "local"},
 	} {
-		c := llmbudget.Classify(p.name, p.baseURL, p.override)
+		c := llmbudget.Classify(p.baseURL, p.override)
 		fmt.Printf("  %-9s -> %-8s floor=%-6s ceiling=%s\n", p.name, c, c.Floor(), c.Ceiling())
 	}
 

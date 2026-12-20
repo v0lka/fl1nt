@@ -66,7 +66,7 @@ type RouterConfig struct {
 // DashScope read.
 //
 // llama.cpp — and forks of it, e.g. the PrismML-Eng/llama.cpp build that serves
-// a host's embedded Bonsai 2 27B model — parses the same payload differently, in
+// a self-hosted Bonsai 2 27B model — parses the same payload differently, in
 // oaicompat_chat_params_parse (tools/server/server-common.cpp):
 //
 //   - A TOP-LEVEL "enable_thinking" is never read. The flag is picked up only

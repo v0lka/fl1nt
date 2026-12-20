@@ -65,7 +65,7 @@ func TestEstimateClampsToClassEnvelope(t *testing.T) {
 	tb := NewBudgetTable()
 	ingestFitSamples(t, tb, "m")
 	// The raw 612s budget exceeds the remote ceiling but sits inside the
-	// local and embedded envelopes.
+	// local envelope.
 	if got := tb.ResolveDeadline(fitResolverInput("m", ClassRemote)); got != CeilingRemote {
 		t.Fatalf("remote budget = %v, want ceiling %v", got, CeilingRemote)
 	}
@@ -73,10 +73,10 @@ func TestEstimateClampsToClassEnvelope(t *testing.T) {
 		t.Fatalf("local budget = %v, want ~612s (inside the envelope)", got)
 	}
 	// A huge request body inflates est_in far past every ceiling.
-	huge := fitResolverInput("m", ClassEmbedded)
+	huge := fitResolverInput("m", ClassLocal)
 	huge.BodyBytes = 3_000_000
-	if got := tb.ResolveDeadline(huge); got != CeilingEmbedded {
-		t.Fatalf("embedded budget = %v, want ceiling %v", got, CeilingEmbedded)
+	if got := tb.ResolveDeadline(huge); got != CeilingLocal {
+		t.Fatalf("local budget = %v, want ceiling %v", got, CeilingLocal)
 	}
 }
 

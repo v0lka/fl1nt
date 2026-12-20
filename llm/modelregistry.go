@@ -2330,7 +2330,8 @@ func makeBuiltInRegistry() map[string]ModelMetadata {
 			Capabilities:  &ModelCapabilities{Attachment: true, Reasoning: true, Temperature: true, ToolCall: true},
 		},
 		// The same checkpoint under the bare serving name a host registers it
-		// with: an embedded llama-server supervisor exposes the model as
+		// with: a third-party engine serving a self-hosted Bonsai 2 27B
+		// (e.g. a llama.cpp server) exposes the model as
 		// "Bonsai 2 27B" (no vendor prefix). Keyed separately because the
 		// fuzzy index normalizes only separators and delivery postfixes, not
 		// word boundaries — "bonsai 2 27b" (spaces kept) and

@@ -100,3 +100,7 @@ Each model key keeps the 32 most recent samples in a ring. Budgets track recent 
 - [decision 003](./003-per-provider-tls-pinning.md) — the TLS pin the budget transport layers on top of
 - [domains/llm-providers.md](../domains/llm-providers.md) — the provider transport surface and the timed-usage feed the samples come from
 - [contracts/llm-providers.md](../contracts/llm-providers.md) — the provider-entry HTTP-client seam the transport is installed through
+
+## Historical Note
+
+*2026-12-20.* The class set enumerated in D3 and bounded in D8 now has two members, `local` and `remote`; `embedded` is no longer a class. `llmbudget/classify.go` and `llmbudget/limits.go` no longer carry its identifiers: the `ClassEmbedded` constant, the `EmbeddedProviderName` reserved provider name, the `FloorEmbedded` (600 s) and `CeilingEmbedded` (1800 s) bounds, the `embedded` case of `ParseClass`, and the name-based branch of `Classify`. `ParseClass` now recognizes only `local` and `remote`: `timeout_class: embedded` is unrecognized — absent at the SDK (`ParseClass` returns `false` for it, so the value counts as absent and the loopback/remote inference applies) and rejected by host config gates that validate the key. `Classify` resolves an explicit override, then a loopback base URL as `local`, then `remote`; it takes `(baseURL, timeoutClass)` — the former `providerName` parameter is removed. The Bonsai catalog entries in `llm` are unaffected — they are model-catalog keys, not members of this class set.

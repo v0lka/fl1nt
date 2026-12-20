@@ -11,30 +11,19 @@ import (
 type Class string
 
 const (
-	// ClassRemote covers hosted providers — neither loopback nor embedded.
+	// ClassRemote covers hosted providers — not loopback.
 	ClassRemote Class = "remote"
 
 	// ClassLocal covers providers whose resolved base_url targets loopback
 	// (openai_compatible endpoints such as Ollama or LM Studio).
 	ClassLocal Class = "local"
-
-	// ClassEmbedded covers the host's backend-owned local-model provider by
-	// reserved name.
-	ClassEmbedded Class = "embedded"
 )
-
-// EmbeddedProviderName is the provider name that classifies as embedded by
-// definition (ADR-004 D3); the embedding host reserves it
-// against user-created providers.
-const EmbeddedProviderName = "embedded"
 
 // Floor returns the minimum adaptive budget for the class (ADR-004 D8).
 func (c Class) Floor() time.Duration {
 	switch c {
 	case ClassLocal:
 		return FloorLocal
-	case ClassEmbedded:
-		return FloorEmbedded
 	default:
 		return FloorRemote
 	}
@@ -45,38 +34,32 @@ func (c Class) Ceiling() time.Duration {
 	switch c {
 	case ClassLocal:
 		return CeilingLocal
-	case ClassEmbedded:
-		return CeilingEmbedded
 	default:
 		return CeilingRemote
 	}
 }
 
 // ParseClass maps a config `timeout_class` value to a Class; ok is false for
-// anything not one of the three names (callers treat it as absent → inference).
+// anything not one of the two names (callers treat it as absent → inference).
 func ParseClass(s string) (Class, bool) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case string(ClassRemote):
 		return ClassRemote, true
 	case string(ClassLocal):
 		return ClassLocal, true
-	case string(ClassEmbedded):
-		return ClassEmbedded, true
 	}
 	return ClassRemote, false
 }
 
 // Classify resolves a provider's class (ADR-004 D3): an explicit
-// `timeout_class` override wins — even over the name-based embedded rule —
-// else the reserved name "embedded" is embedded, loopback local, rest remote.
-// An unrecognized override counts as absent (the config load gate rejects
-// invalid values; fail-soft only). baseURL may be empty (never loopback).
-func Classify(providerName, baseURL, timeoutClass string) Class {
+// `timeout_class` override wins, else a loopback base URL is local and the
+// rest remote. An unrecognized override counts as absent (the config load
+// gate rejects invalid values; fail-soft only). baseURL may be empty (never
+// loopback). The provider name plays no part: class is a property of the
+// endpoint, not of what the host calls it.
+func Classify(baseURL, timeoutClass string) Class {
 	if c, ok := ParseClass(timeoutClass); ok {
 		return c
-	}
-	if providerName == EmbeddedProviderName {
-		return ClassEmbedded
 	}
 	if isLoopbackBaseURL(baseURL) {
 		return ClassLocal

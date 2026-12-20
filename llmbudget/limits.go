@@ -15,9 +15,6 @@ const (
 	// FloorLocal is the local minimum (loopback openai_compatible endpoints).
 	FloorLocal time.Duration = 300 * time.Second
 
-	// FloorEmbedded is the embedded minimum (the backend-owned `embedded` provider).
-	FloorEmbedded time.Duration = 600 * time.Second
-
 	// CeilingRemote is exactly the legacy fixed 600 s: remote is never worse
 	// than today's regime (ADR-004 Consequences).
 	CeilingRemote time.Duration = 600 * time.Second
@@ -25,9 +22,6 @@ const (
 	// CeilingLocal is 30 minutes of headroom for long local reasoning traces
 	// (the measured 21-minute trace motivated this figure).
 	CeilingLocal time.Duration = 1800 * time.Second
-
-	// CeilingEmbedded is the embedded maximum (ADR-004 D8).
-	CeilingEmbedded time.Duration = 1800 * time.Second
 )
 
 const (

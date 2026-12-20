@@ -3305,7 +3305,8 @@ func TestResolveBuiltInModel_UnaffectedByOverride(t *testing.T) {
 // TestModelRegistry_BonsaiServingNameResolves pins the built-in catalog
 // entries for the Ternary-Bonsai-2-27B checkpoint — a Qwen3.8-architecture
 // model whose name carries no "qwen" token — under every spelling a host
-// resolves it with: the bare serving name an embedded llama-server registers
+// resolves it with: the bare serving name a third-party engine serving a
+// self-hosted Bonsai 2 27B (e.g. a llama.cpp server) registers
 // ("Bonsai 2 27B"), the composite provider selector ("embedded/Bonsai 2 27B"),
 // the HuggingFace checkpoint id, and the GGUF download spelling (the last two
 // reached through the normalized fuzzy index). Every spelling must land on the
