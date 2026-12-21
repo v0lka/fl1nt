@@ -539,13 +539,14 @@ func (s *Server) connectStdio(ctx context.Context, cfg ServerConfig) (*mcpclient
 	// credentials, etc.) to every stdio MCP child process. Only a minimal
 	// safe set required for a process to find its own executables and
 	// locale is inherited; anything else the server needs must be declared
-	// explicitly in its cfg.Env.
-	env := safeStdioEnv(os.Environ())
-	for key, value := range cfg.Env {
-		env = append(env, fmt.Sprintf("%s=%s", key, value))
-	}
+	// explicitly in its cfg.Env. mergeStdioEnv (see stdio_path.go) also
+	// drops an inherited entry whose variable is declared in cfg.Env before
+	// the explicit value is appended, so an overridden variable reaches the
+	// child exactly once instead of relying on os/exec's last-occurrence
+	// environment dedup.
+	env := mergeStdioEnv(os.Environ(), cfg.Env)
 
-	// Always install a custom command factory for two reasons:
+	// Always install a custom command factory for three reasons:
 	//  1. It hides the spawned process's console window (CREATE_NO_WINDOW on
 	//     Windows). The mcp-go transport's default path does not set this flag,
 	//     so a console window flashes or stays open for every stdio MCP server
@@ -555,11 +556,29 @@ func (s *Server) connectStdio(ctx context.Context, cfg ServerConfig) (*mcpclient
 	//     receives the transport's default os.Environ() merge. Do not remove this
 	//     factory or let cmd.Env fall back to the parent's full environment —
 	//     that would forward host secrets to the MCP child process.
+	//  3. It resolves a bare command through the child's own PATH (see
+	//     resolveStdioCommand): os/exec looks a name without a path separator
+	//     up via exec.LookPath against the PARENT's PATH — cmd.Env shapes only
+	//     the child — so a command whose executable lives in a directory the
+	//     host added to the child's PATH would never spawn without this.
 	workDir := cfg.WorkDir
 	opts := []transport.StdioOption{
 		transport.WithCommandFunc(
 			func(cmdCtx context.Context, command string, cmdEnv []string, args []string) (*exec.Cmd, error) {
-				cmd := exec.CommandContext(cmdCtx, command, args...)
+				resolved := resolveStdioCommand(command, cmdEnv)
+				if resolved != command {
+					s.log().Debug("MCP stdio command resolved through child PATH",
+						"server", s.name, "command", command, "resolved", resolved)
+				}
+				cmd := exec.CommandContext(cmdCtx, resolved, args...)
+				// exec.Command keeps Args[0] == the configured name while
+				// Path is the LookPath result; preserve that contract across
+				// the rewrite so a launcher that dispatches on argv[0] —
+				// busybox-style multi-call binaries, symlinked wrappers —
+				// sees the configured name, not the resolved absolute path
+				// (review finding: the rewrite must change WHERE the
+				// executable comes from, not WHO the child believes it is).
+				cmd.Args[0] = command
 				cmd.Env = cmdEnv
 				if workDir != "" {
 					cmd.Dir = workDir
