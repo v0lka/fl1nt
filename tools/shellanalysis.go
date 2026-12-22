@@ -50,6 +50,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/v0lka/flowsh/api"
 	"github.com/v0lka/flowsh/engine"
@@ -280,14 +281,16 @@ type ShellAnalysis struct {
 // For hosts whose shell tool carries an operator-configured invocation
 // override, use [ShellAnalysisLangForTool] (or [ShellKindToAnalysisLang]) to
 // resolve the dialect from the DECLARED shell kind and call
-// [AnalyzeShellCommandForJudgeWithDialect] instead — the tool name no longer
-// implies the syntax when the launch wrapper is user-configured.
+// [AnalyzeShellCommandForJudgeWithDialectForTool] instead — the tool name no
+// longer implies the syntax when the launch wrapper is user-configured.
+// [AnalyzeShellCommandForJudgeWithDialect] is the same analysis for a host
+// that genuinely does not know the tool; its analysis records omit `tool`.
 func AnalyzeShellCommandForJudge(ctx context.Context, toolName string, input json.RawMessage) (*ShellAnalysis, error) {
 	lang, ok := shellToolLangs[toolName]
 	if !ok {
 		return nil, fmt.Errorf("shell analysis: unsupported tool %q (want bash_exec or posh_exec)", toolName)
 	}
-	return AnalyzeShellCommandForJudgeWithDialect(ctx, lang, input)
+	return analyzeShellCommandForJudge(ctx, toolName, lang, input)
 }
 
 // AnalyzeShellCommandForJudgeWithDialect is [AnalyzeShellCommandForJudge] with
@@ -296,7 +299,29 @@ func AnalyzeShellCommandForJudge(ctx context.Context, toolName string, input jso
 // DECLARED shell kind (ShellKindToAnalysisLang) rather than the tool
 // name, because the tool name no longer implies the command syntax. An
 // unsupported lang is an error — callers fail closed on it.
+//
+// The tool the call came from is not known here, so the PowerShell analysis
+// record (see [AnalyzeShellCommandForJudgeWithDialectForTool]) omits `tool`;
+// a host that knows it calls that entry point instead.
 func AnalyzeShellCommandForJudgeWithDialect(ctx context.Context, lang api.Lang, input json.RawMessage) (*ShellAnalysis, error) {
+	return analyzeShellCommandForJudge(ctx, "", lang, input)
+}
+
+// AnalyzeShellCommandForJudgeWithDialectForTool is
+// [AnalyzeShellCommandForJudgeWithDialect] for a host that also knows the
+// name of the shell-exec tool the call came from — a built-in name or the
+// host's own. The analysis is the same; the tool name only completes the
+// per-analysis log record, which otherwise omits `tool`. The record's
+// `dialect_source` reads `tool_name` only when the name is one of the two
+// built-ins and lang is that name's mapping; a host tool name implies no
+// dialect, so its records always read `explicit`.
+func AnalyzeShellCommandForJudgeWithDialectForTool(ctx context.Context, toolName string, lang api.Lang, input json.RawMessage) (*ShellAnalysis, error) {
+	return analyzeShellCommandForJudge(ctx, toolName, lang, input)
+}
+
+// analyzeShellCommandForJudge is the one implementation behind the three
+// public entry points; toolName is "" when the caller does not know it.
+func analyzeShellCommandForJudge(ctx context.Context, toolName string, lang api.Lang, input json.RawMessage) (*ShellAnalysis, error) {
 	if lang != api.LangBash && lang != api.LangPowerShell {
 		return nil, fmt.Errorf("shell analysis: unsupported dialect %q (want bash or powershell)", string(lang))
 	}
@@ -311,8 +336,143 @@ func AnalyzeShellCommandForJudgeWithDialect(ctx context.Context, lang api.Lang, 
 	if err != nil {
 		return nil, fmt.Errorf("shell analysis: flowsh analyzer init: %w", err)
 	}
+	start := time.Now()
 	report := analyzer.AnalyzeWith(lang, shellAnalysisSource(ctx, lang, params.WorkingDirectory, params.Command), api.Options{Vars: ShellVarBindingsFrom(ctx)})
+	if lang == api.LangPowerShell {
+		logPowerShellAnalysis(ctx, toolName, lang, params.Command, report, time.Since(start))
+	}
 	return evaluateShellReport(ctx, params.WorkingDirectory, params.Command, lang, report), nil
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// PowerShell analysis log
+// ─────────────────────────────────────────────────────────────────────────
+
+// shellParseBudgetReasonFragment is the fragment of the flowsh ⊤ reason that
+// marks a PowerShell parse the wall-clock budget cut short — flowsh
+// front/ps emits `parse exceeded its <N> µs budget: treating source as ⊤`
+// (ADR-0019/ADR-0022) — and, deliberately in the same words, the refusal that
+// follows while three abandoned parses are still outstanding (`… parses
+// abandoned after exceeding their µs budget …`, ADR-0024). Both mean the same
+// thing for a host: the analysis degraded to ⊤ because the host could not give
+// the parse its budget, not because of anything the script decided.
+const shellParseBudgetReasonFragment = "µs budget"
+
+// shellParseTimedOut reports whether report is a PowerShell analysis the parse
+// budget cut short or the abandoned-parse ledger refused. Bash analyses never
+// are: the bash frontend's budget is a deterministic step count, not a clock.
+func shellParseTimedOut(report *api.Report) bool {
+	return report != nil && report.Top && strings.Contains(report.Reason, shellParseBudgetReasonFragment)
+}
+
+const (
+	// shellDialectFromToolName: the dialect is the tool name's own mapping —
+	// which only bash_exec and posh_exec have.
+	shellDialectFromToolName = "tool_name"
+	// shellDialectExplicit: the caller supplied the dialect and the tool name
+	// did not derive it — a built-in name analyzed in the other family's
+	// grammar (the operator-invocation-override path), a host tool name (which
+	// implies no dialect at all), or no tool name.
+	shellDialectExplicit = "explicit"
+)
+
+// shellDialectSource names, for the analysis record, how the dialect relates
+// to the tool the call came from. `tool_name` is produced only when toolName
+// is one of the two built-in names and lang is that name's mapping; every
+// other case reads `explicit`, because only a built-in name implies a dialect.
+// A host tool name does not, so a dialect the host resolved from that tool's
+// declared shell kind still reads `explicit` — the record cannot tell that
+// path from any other, and does not claim to. What the attribute surfaces is a
+// cross-family override of a built-in name (bash_exec analyzed as PowerShell,
+// or the reverse): the one case where the grammar the command is analyzed in
+// differs from the grammar the tool's name promises.
+func shellDialectSource(toolName string, lang api.Lang) string {
+	if shellToolLangs[toolName] == lang {
+		return shellDialectFromToolName
+	}
+	return shellDialectExplicit
+}
+
+// shellPowerShellSlowAnalysis is the elapsed time past which a PowerShell
+// analysis that did NOT time out is still worth an Info record. flowsh bounds
+// a PowerShell parse at 250 ms of wall clock in an ordinary build
+// (front/ps.DefaultTimeoutMicros; the race detector disables the budget), and
+// an ordinary analysis finishes in about a millisecond. One that has spent a
+// large share of the budget without the budget cutting it short is the
+// "taking long without timing out" host-load signal the record exists for — a
+// step below an actual timeout, which is a Warn.
+const shellPowerShellSlowAnalysis = 100 * time.Millisecond
+
+// shellAnalysisLoggerKey is the context key carrying the host-attached logger
+// for the per-analysis PowerShell record ([WithShellAnalysisLogger]).
+type shellAnalysisLoggerKey struct{}
+
+// WithShellAnalysisLogger attaches the logger the per-analysis PowerShell
+// record is written to. Every PowerShell analysis writes one record,
+// `shell analysis: powershell command analyzed`, carrying the tool (when the
+// entry point knows it), the dialect and where it came from, the command's
+// size in bytes, whether the flowsh parse budget cut the parse short (or
+// flowsh's abandoned-parse ledger refused it) and the elapsed time — never
+// the command text. The level is Warn when the budget did cut the parse short
+// or the ledger refused it, Info when the analysis ran long without timing
+// out, and Debug otherwise, so the normal path is tracing rather than a
+// notable event. Attaching a logger here is the seam that lets a host route
+// or filter these records — a dedicated handler, a level filter — without
+// touching the process-global [slog.Default]; with no logger attached they go
+// to [slog.Default]. A nil logger attaches nothing. Bash analyses write no
+// record: their parse budget is a step count, nothing can be abandoned.
+func WithShellAnalysisLogger(ctx context.Context, logger *slog.Logger) context.Context {
+	if logger == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, shellAnalysisLoggerKey{}, logger)
+}
+
+// ShellAnalysisLoggerFrom returns the logger attached with
+// [WithShellAnalysisLogger], or nil when none is attached.
+func ShellAnalysisLoggerFrom(ctx context.Context) *slog.Logger {
+	logger, _ := ctx.Value(shellAnalysisLoggerKey{}).(*slog.Logger)
+	return logger
+}
+
+// logPowerShellAnalysis writes the per-analysis PowerShell record described
+// on [WithShellAnalysisLogger]: Warn when the parse budget cut the parse short
+// or the abandoned-parse ledger refused it, Info when the analysis ran long
+// without timing out, Debug otherwise. The logger is the one attached to ctx,
+// else [slog.Default]. The record exists because the PowerShell parse runs
+// under a wall-clock budget on a goroutine that is abandoned, not stopped,
+// when the budget expires — a host that sees analyses timing out, or taking
+// long without timing out, is the host where abandoned parses accumulate
+// (flowsh ADR-0024). The record never carries the command text. Bash
+// analyses are not logged: nothing there can be abandoned.
+func logPowerShellAnalysis(ctx context.Context, toolName string, lang api.Lang, command string, report *api.Report, elapsed time.Duration) {
+	timedOut := shellParseTimedOut(report)
+	level := slog.LevelDebug
+	switch {
+	case timedOut:
+		level = slog.LevelWarn
+	case elapsed >= shellPowerShellSlowAnalysis:
+		level = slog.LevelInfo
+	}
+	logger := ShellAnalysisLoggerFrom(ctx)
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if !logger.Enabled(ctx, level) {
+		return
+	}
+	attrs := make([]any, 0, 6)
+	if toolName != "" {
+		attrs = append(attrs, slog.String("tool", toolName))
+	}
+	attrs = append(attrs,
+		slog.String("dialect", string(lang)),
+		slog.String("dialect_source", shellDialectSource(toolName, lang)),
+		slog.Int("bytes", len(command)),
+		slog.Bool("timed_out", timedOut),
+		slog.Duration("elapsed", elapsed),
+	)
+	logger.Log(ctx, level, "shell analysis: powershell command analyzed", attrs...)
 }
 
 // shellAnalysisSource renders the source handed to the flowsh analyzer for one
